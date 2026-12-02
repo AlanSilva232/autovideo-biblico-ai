@@ -1,0 +1,1194 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+import urllib.parse
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from src.config import AppConfig
+from src.pipeline import run_video_pipeline
+from src.publishers.kwai_packager import KWAI_STUDIO_URL
+from src.publishers.tiktok_publisher import (
+    build_tiktok_auth_url,
+    complete_tiktok_oauth,
+    complete_tiktok_oauth_from_url,
+    disconnect_tiktok,
+    get_tiktok_status,
+)
+from src.publishers.youtube_publisher import (
+    authorize_youtube,
+    disconnect_youtube,
+    get_youtube_status,
+)
+from src.scheduler import (
+    SchedulerEngine,
+    add_schedule_item,
+    delete_schedule_item,
+    ensure_autopilot_slots,
+    get_autopilot_config,
+    list_agenda,
+    publish_schedule_item,
+    save_autopilot_config,
+)
+from src.script_generator import remove_topic_from_history
+from src.styles import VISUAL_STYLES
+
+
+ROOT_DIR = Path(__file__).resolve().parent
+OUTPUT_DIR = ROOT_DIR / "output"
+HOST = "127.0.0.1"
+PORT = 8765
+
+
+class JobState:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.running = False
+        self.percent = 0
+        self.status_text = "Pronto para gerar um novo vídeo bíblico."
+        self.logs: list[str] = []
+        self.error: str | None = None
+        self.last_video: dict[str, Any] | None = None
+
+    def start(self, topic_label: str) -> bool:
+        with self._lock:
+            if self.running:
+                return False
+            self.running = True
+            self.percent = 2
+            self.status_text = f"Preparando: {topic_label}"
+            self.logs = [f"[{time.strftime('%H:%M:%S')}] Iniciando geração..."]
+            self.error = None
+            self.last_video = None
+            return True
+
+    def progress(self, pct: int, msg: str) -> None:
+        with self._lock:
+            self.percent = pct
+            self.status_text = msg
+            self.logs.append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            if len(self.logs) > 80:
+                self.logs = self.logs[-80:]
+
+    def set_external_running(self, active: bool) -> None:
+        with self._lock:
+            self.running = active
+            if active:
+                self.error = None
+                if self.percent >= 100 or self.percent == 0:
+                    self.percent = 3
+
+    def log_only(self, msg: str) -> None:
+        with self._lock:
+            self.logs.append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+            if len(self.logs) > 80:
+                self.logs = self.logs[-80:]
+
+    def finish(self, video_info: dict[str, Any]) -> None:
+        with self._lock:
+            self.running = False
+            self.percent = 100
+            self.status_text = f"Pronto! {video_info['title']}"
+            self.last_video = video_info
+
+    def fail(self, err: str) -> None:
+        with self._lock:
+            self.running = False
+            self.error = err
+            self.status_text = "Erro na geração"
+            self.logs.append(f"[{time.strftime('%H:%M:%S')}] ERRO: {err}")
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "running": self.running,
+                "percent": self.percent,
+                "status_text": self.status_text,
+                "logs": list(self.logs),
+                "error": self.error,
+                "last_video": self.last_video,
+            }
+
+
+JOB = JobState()
+SCHEDULER = SchedulerEngine(
+    on_log=JOB.log_only,
+    on_progress=JOB.progress,
+    on_state_change=JOB.set_external_running,
+    poll_seconds=20,
+)
+
+
+def _delete_video_folder(folder_name: str) -> dict[str, Any]:
+    """Apaga a pasta do vídeo gerado e remove também o registro correspondente do historico.json."""
+    clean_name = folder_name.strip()
+    if not clean_name or "/" in clean_name or "\\" in clean_name or ".." in clean_name:
+        raise ValueError("Nome de pasta inválido.")
+
+    target_dir = (OUTPUT_DIR / clean_name).resolve()
+    out_root = OUTPUT_DIR.resolve()
+    if target_dir.parent != out_root or not target_dir.exists() or not target_dir.is_dir():
+        raise FileNotFoundError(f"Pasta de vídeo não encontrada: {clean_name}")
+
+    topic: str | None = None
+    script_json = target_dir / "script.json"
+    if script_json.exists():
+        try:
+            data = json.loads(script_json.read_text(encoding="utf-8"))
+            topic = data.get("topic") or data.get("title")
+        except Exception:
+            pass
+
+    last_err: Exception | None = None
+    for _ in range(4):
+        try:
+            shutil.rmtree(target_dir)
+            last_err = None
+            break
+        except PermissionError as exc:
+            last_err = exc
+            time.sleep(0.35)
+    if last_err is not None:
+        raise RuntimeError(
+            "O arquivo do vídeo está aberto em outro programa (ex.: reprodutor do Windows). Feche-o e tente novamente."
+        ) from last_err
+
+    removed_hist = remove_topic_from_history(
+        history_path=OUTPUT_DIR / "historico.json",
+        folder_name=clean_name,
+        topic=topic,
+    )
+    return {"ok": True, "deleted_folder": clean_name, "history_removed": removed_hist}
+
+
+def _list_recent_videos() -> list[dict[str, Any]]:
+    if not OUTPUT_DIR.exists():
+        return []
+    videos: list[dict[str, Any]] = []
+    for folder in sorted(OUTPUT_DIR.iterdir(), key=lambda p: p.name, reverse=True):
+        if not folder.is_dir():
+            continue
+        mp4 = folder / "video_final.mp4"
+        if not mp4.exists():
+            continue
+        title = folder.name
+        ref = ""
+        style = ""
+        description = ""
+        hashtags: list[str] = []
+        script_json = folder / "script.json"
+        if script_json.exists():
+            try:
+                data = json.loads(script_json.read_text(encoding="utf-8"))
+                title = data.get("title") or title
+                ref = data.get("bible_reference") or ""
+                style = data.get("style") or ""
+                description = data.get("description") or ""
+                hashtags = data.get("hashtags") or []
+            except Exception:
+                pass
+        rel_url = f"/output/{urllib.parse.quote(folder.name)}/video_final.mp4"
+        kwai_caption = f"{title}\n\n{description}\n\n{' '.join(hashtags)} #kwai".strip()
+        videos.append(
+            {
+                "folder": folder.name,
+                "title": title,
+                "bible_reference": ref,
+                "style": style,
+                "kwai_caption": kwai_caption,
+                "url": rel_url,
+                "size_mb": round(mp4.stat().st_size / (1024 * 1024), 2),
+                "abs_path": str(mp4.resolve()),
+            }
+        )
+        if len(videos) >= 20:
+            break
+    return videos
+
+
+def _run_generation_thread(params: dict[str, Any]) -> None:
+    try:
+        config = AppConfig.from_env(ROOT_DIR / ".env")
+        config.output_dir = OUTPUT_DIR
+        config.music_dir = ROOT_DIR / "assets" / "music"
+
+        style = str(params.get("style") or config.visual_style).strip().lower()
+        if style in VISUAL_STYLES:
+            config.visual_style = style
+
+        voice = str(params.get("voice") or "").strip()
+        if voice:
+            config.tts_voice = voice
+
+        duration = int(params.get("duration") or config.target_duration_seconds)
+        config.target_duration_seconds = max(35, min(110, duration))
+
+        config.music_enabled = bool(params.get("music", True))
+        topic = str(params.get("topic") or "").strip() or None
+
+        result = run_video_pipeline(
+            topic=topic,
+            config=config,
+            on_progress=JOB.progress,
+        )
+        rel_url = f"/output/{urllib.parse.quote(result.project_dir.name)}/video_final.mp4"
+        JOB.finish(
+            {
+                "folder": result.project_dir.name,
+                "title": result.script.title,
+                "bible_reference": result.script.bible_reference,
+                "hashtags": " ".join(result.script.hashtags),
+                "duration": round(result.duration_seconds, 1),
+                "url": rel_url,
+                "abs_path": str(result.video_path.resolve()),
+            }
+        )
+    except Exception as exc:
+        JOB.fail(str(exc))
+
+
+HTML_PAGE = """<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AutoVideo Bíblico AI — Estúdio & Piloto Automático</title>
+<style>
+  :root {
+    --bg: #0c0a09; --card: #171412; --border: #2c251f;
+    --gold: #ffd447; --text: #f5f1eb; --muted: #a89f94;
+    --ok: #4ade80; --warn: #fbbf24; --err: #f87171;
+  }
+  * { box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+  body {
+    margin: 0; background: radial-gradient(circle at top, #1f1912 0%, var(--bg) 55%);
+    color: var(--text); min-height: 100vh; padding: 20px 16px 48px;
+  }
+  .container { max-width: 1040px; margin: 0 auto; }
+  header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+  h1 { margin: 0; font-size: 24px; color: var(--gold); }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tab-btn {
+    padding: 10px 16px; border-radius: 10px; border: 1px solid var(--border);
+    background: #14110f; color: var(--muted); font-size: 13.5px; font-weight: 700; cursor: pointer;
+  }
+  .tab-btn.active { border-color: var(--gold); background: #261e10; color: var(--gold); }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+  .grid-2 { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 18px; }
+  .grid-eq { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  @media (max-width: 840px) { .grid-2, .grid-eq, .grid-3 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 20px; box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+  }
+  .card h2 { margin: 0 0 12px; font-size: 16px; color: var(--gold); }
+  label { display: block; font-size: 12.5px; color: var(--muted); margin: 12px 0 5px; font-weight: 600; }
+  label:first-child { margin-top: 0; }
+  input[type=text], input[type=datetime-local], input[type=number], select {
+    width: 100%; background: #100e0c; color: var(--text); border: 1px solid #352d25;
+    border-radius: 10px; padding: 10px 12px; font-size: 13.5px; outline: none;
+  }
+  input:focus, select:focus { border-color: var(--gold); }
+  .styles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .style-btn {
+    background: #110f0d; border: 1px solid #322a22; color: var(--text); border-radius: 10px;
+    padding: 9px 11px; cursor: pointer; text-align: left;
+  }
+  .style-btn strong { display: block; font-size: 13px; }
+  .style-btn span { font-size: 11px; color: var(--muted); }
+  .style-btn.active { border-color: var(--gold); background: #231c10; box-shadow: 0 0 0 1px var(--gold); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .check { display: inline-flex; align-items: center; gap: 8px; margin: 10px 14px 0 0; cursor: pointer; font-size: 13.5px; }
+  .check input { width: 17px; height: 17px; accent-color: var(--gold); }
+  .cta {
+    width: 100%; margin-top: 16px; padding: 14px 18px; border: none; border-radius: 12px;
+    background: linear-gradient(135deg, #ffe066, #e0a819); color: #161108;
+    font-size: 15px; font-weight: 800; cursor: pointer;
+  }
+  .cta:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-sec {
+    padding: 8px 12px; border-radius: 9px; border: 1px solid #3c3227;
+    background: #1f1a14; color: var(--text); font-size: 12.5px; cursor: pointer;
+  }
+  .btn-sec:hover { border-color: var(--gold); color: var(--gold); }
+  .btn-danger { border-color: #5c2424; color: #fca5a5; }
+  .bar-bg { height: 10px; background: #26201a; border-radius: 99px; overflow: hidden; margin-top: 14px; }
+  .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #e0a819, #ffe580); transition: width 0.35s; }
+  .status { margin-top: 9px; font-size: 13px; color: var(--gold); font-weight: 600; min-height: 18px; }
+  .logs {
+    margin-top: 10px; background: #0d0b09; border: 1px solid #26201a; border-radius: 10px;
+    padding: 10px; font-family: Consolas, monospace; font-size: 11.5px; color: #c7bfb4;
+    height: 145px; overflow-y: auto; white-space: pre-wrap;
+  }
+  .err { margin-top: 10px; padding: 10px; border-radius: 10px; background: #331414; color: #ffb3b3; font-size: 13px; display: none; }
+  .preview-box { display: flex; flex-direction: column; align-items: center; }
+  video {
+    width: 100%; max-width: 265px; aspect-ratio: 9/16; background: #050505;
+    border-radius: 14px; border: 1px solid #352c22; object-fit: cover;
+  }
+  .list-item {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 10px 12px; border-radius: 10px; background: #110f0d; border: 1px solid #25201a; margin-bottom: 8px;
+  }
+  .badge {
+    display: inline-block; padding: 3px 8px; border-radius: 99px; font-size: 11px; font-weight: 700;
+    background: #27211a; color: var(--muted); margin-right: 4px;
+  }
+  .b-ok { background: #12331f; color: var(--ok); }
+  .b-warn { background: #33270d; color: var(--warn); }
+  .b-err { background: #381515; color: var(--err); }
+  .pill-toggle {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 14px; border-radius: 12px; background: #110f0d; border: 1px solid #332a1f; margin-bottom: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div>
+      <h1>AutoVideo Bíblico AI</h1>
+      <div class="sub">Geração 1-clique + Piloto Automático Diário (YouTube Shorts · TikTok · Kwai)</div>
+    </div>
+    <div class="tabs">
+      <button class="tab-btn active" onclick="openTab('criar', this)">🎬 Criar Vídeo</button>
+      <button class="tab-btn" onclick="openTab('agenda', this)">📅 Agenda & Piloto Automático</button>
+      <button class="tab-btn" onclick="openTab('contas', this)">🔗 Contas Conectadas</button>
+    </div>
+  </header>
+
+  <!-- ABA 1: CRIAR VÍDEO -->
+  <div id="tab-criar" class="tab-pane active">
+    <div class="grid-2">
+      <div class="card">
+        <label for="topic">História bíblica (deixe vazio para sortear uma inédita automaticamente)</label>
+        <input id="topic" type="text" placeholder="Ex: Moisés abrindo o Mar Vermelho (ou deixe em branco)" />
+
+        <label>Estilo visual</label>
+        <div class="styles" id="styles">
+          <button type="button" class="style-btn active" data-style="ilustracao">
+            <strong>Ilustração Bíblica</strong><span>Estilo pintado dourado (Gemini)</span>
+          </button>
+          <button type="button" class="style-btn" data-style="realista">
+            <strong>Cinema Realista</strong><span>Filme épico 65mm</span>
+          </button>
+          <button type="button" class="style-btn" data-style="3d">
+            <strong>3D Pixar / Disney</strong><span>Animação 3D cinematográfica</span>
+          </button>
+          <button type="button" class="style-btn" data-style="pintura">
+            <strong>Pintura Épica</strong><span>Óleo clássico dramático</span>
+          </button>
+        </div>
+
+        <div class="row">
+          <div>
+            <label for="voice">Voz da narração</label>
+            <select id="voice">
+              <option value="pt-BR-AntonioNeural">Antônio (Masculina Solene)</option>
+              <option value="pt-BR-FranciscaNeural">Francisca (Feminina Emotiva)</option>
+              <option value="pt-BR-ThalitaMultilingualNeural">Thalita (Feminina Moderna)</option>
+            </select>
+          </div>
+          <div>
+            <label for="duration">Duração aproximada</label>
+            <select id="duration">
+              <option value="72" selected>Ideal (~65 a 80s — 6 cenas)</option>
+              <option value="55">Médio (~50 a 60s)</option>
+              <option value="88">Longo (~80 a 95s)</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="check">
+          <input id="music" type="checkbox" checked />
+          <span>Incluir trilha sonora instrumental suave de fundo</span>
+        </label>
+
+        <button id="goBtn" class="cta" onclick="startGeneration()">🎬 GERAR VÍDEO AGORA</button>
+        <div class="bar-bg"><div class="bar-fill" id="bar"></div></div>
+        <div class="status" id="status">Pronto para gerar um novo vídeo bíblico.</div>
+        <div class="err" id="errBox"></div>
+        <div class="logs" id="logs">Aguardando comando...</div>
+      </div>
+
+      <div class="card preview-box">
+        <video id="player" controls playsinline></video>
+        <div id="videoMeta" style="margin-top:10px;text-align:center;font-size:13px;color:var(--muted);">
+          O vídeo pronto aparecerá aqui
+        </div>
+        <div id="videoActions" style="display:none;gap:8px;margin-top:10px;flex-wrap:wrap;justify-content:center;">
+          <button class="btn-sec" onclick="openCurrentFolder()">📂 Abrir pasta</button>
+          <button class="btn-sec" onclick="quickScheduleCurrent()">📅 Agendar este vídeo</button>
+          <button class="btn-sec" onclick="copyKwaiCurrent()">📋 Copiar p/ Kwai</button>
+        </div>
+        <div style="width:100%;margin-top:16px;">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:8px;text-transform:uppercase;">Vídeos gerados</div>
+          <div id="historyList"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ABA 2: AGENDA & PILOTO AUTOMÁTICO -->
+  <div id="tab-agenda" class="tab-pane">
+    <div class="grid-eq" style="margin-bottom:18px;">
+      <div class="card">
+        <h2>🤖 Piloto Automático Diário</h2>
+        <div class="pill-toggle">
+          <div>
+            <strong id="pilotLabel">Piloto Automático: DESLIGADO</strong>
+            <div style="font-size:12px;color:var(--muted);">Gera história inédita e publica/agenda nos horários fixos</div>
+          </div>
+          <input id="pilotEnabled" type="checkbox" style="width:22px;height:22px;accent-color:var(--gold);cursor:pointer;" />
+        </div>
+
+        <label for="pilotTimes">Horários diários fixos (separados por vírgula, formato 24h)</label>
+        <input id="pilotTimes" type="text" value="12:00, 19:00" placeholder="Ex: 12:00, 19:00" />
+
+        <div class="row">
+          <div>
+            <label for="pilotStyle">Estilo padrão</label>
+            <select id="pilotStyle">
+              <option value="ilustracao">Ilustração Bíblica</option>
+              <option value="realista">Cinema Realista</option>
+              <option value="3d">3D Pixar</option>
+              <option value="pintura">Pintura Épica</option>
+            </select>
+          </div>
+          <div>
+            <label for="pilotLead">Gerar quantos min antes?</label>
+            <input id="pilotLead" type="number" value="18" min="5" max="60" />
+          </div>
+        </div>
+
+        <label>Plataformas do Piloto Automático</label>
+        <div>
+          <label class="check"><input id="pilotYt" type="checkbox" checked /> YouTube Shorts</label>
+          <label class="check"><input id="pilotTt" type="checkbox" checked /> TikTok</label>
+          <label class="check"><input id="pilotKw" type="checkbox" checked /> Kwai (pacote pronto)</label>
+        </div>
+
+        <button class="cta" onclick="saveAutopilot()">💾 SALVAR PILOTO AUTOMÁTICO</button>
+      </div>
+
+      <div class="card">
+        <h2>📅 Agendar Vídeo Manualmente</h2>
+        <label for="schedFolder">Vídeo (escolha um já gerado OU deixe em "Gerar novo automaticamente")</label>
+        <select id="schedFolder">
+          <option value="">✨ Gerar história bíblica nova automaticamente na hora</option>
+        </select>
+
+        <label for="schedDate">Data e hora da publicação</label>
+        <input id="schedDate" type="datetime-local" />
+
+        <label>Publicar em:</label>
+        <div>
+          <label class="check"><input id="schedYt" type="checkbox" checked /> YouTube Shorts</label>
+          <label class="check"><input id="schedTt" type="checkbox" checked /> TikTok</label>
+          <label class="check"><input id="schedKw" type="checkbox" checked /> Kwai (pacote pronto)</label>
+        </div>
+
+        <button class="cta" onclick="addManualSchedule()">➕ ADICIONAR À FILA DE POSTAGEM</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <h2 style="margin:0;">📋 Fila de Agendamentos</h2>
+        <button class="btn-sec" onclick="loadAgenda()">🔄 Atualizar</button>
+      </div>
+      <div id="agendaList"></div>
+    </div>
+  </div>
+
+  <!-- ABA 3: CONTAS CONECTADAS -->
+  <div id="tab-contas" class="tab-pane">
+    <div class="grid-3">
+      <div class="card">
+        <h2>▶ YouTube Shorts</h2>
+        <div id="ytStatus" style="margin-bottom:12px;font-size:13px;">Verificando...</div>
+        <div style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:14px;">
+          Upload 100% oficial via <strong>YouTube Data API v3</strong> com agendamento nativo (<code>publishAt</code>): mesmo se você desligar o PC depois do envio, o YouTube publica no horário exato!
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn-sec" onclick="connectYouTube()">🔗 Conectar YouTube</button>
+          <button class="btn-sec btn-danger" onclick="disconnectYouTube()">Desconectar</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>🎵 TikTok</h2>
+        <div id="ttStatus" style="margin-bottom:12px;font-size:13px;">Verificando...</div>
+        <div style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:14px;">
+          Upload oficial via <strong>TikTok Content Posting API v2</strong>. Em apps sem auditoria, o vídeo vai para a Caixa de Entrada/Rascunhos do app TikTok no celular (1 toque para postar); após auditoria, publica direto!
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn-sec" onclick="connectTikTok()">🔗 1. Abrir Login TikTok</button>
+          <button class="btn-sec btn-danger" onclick="disconnectTikTok()">Desconectar</button>
+        </div>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px solid #2b241d;">
+          <label for="ttCallbackUrl" style="margin-top:0;">2. Após autorizar, cole a URL da barra de endereço:</label>
+          <input id="ttCallbackUrl" type="text" placeholder="https://example.com/oauth/tiktok/callback?code=..." />
+          <button class="btn-sec" style="margin-top:8px;width:100%;" onclick="finishTikTokFromUrl()">✅ Concluir Conexão TikTok</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>🧡 Kwai</h2>
+        <div style="margin-bottom:12px;"><span class="badge b-warn">Pacote 1-Clique (sem API pública)</span></div>
+        <div style="font-size:12px;color:var(--muted);line-height:1.5;margin-bottom:14px;">
+          O Kwai não possui API pública de upload para criadores independentes. Por isso o sistema cria automaticamente o arquivo <code>kwai_pronto.txt</code> com legenda + hashtags e copia tudo em 1 clique para você soltar no Kwai Studio.
+        </div>
+        <a href="https://studio.kwai.com/" target="_blank" style="text-decoration:none;">
+          <button class="btn-sec">🌐 Abrir Kwai Studio</button>
+        </a>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:18px;">
+      <h2>📖 Passo a passo rápido para ativar YouTube e TikTok</h2>
+      <div style="font-size:13px;color:var(--muted);line-height:1.65;">
+        <strong>YouTube (3 min, grátis):</strong> Crie um projeto no <a href="https://console.cloud.google.com/" target="_blank" style="color:var(--gold);">Google Cloud Console</a> → ative a <em>YouTube Data API v3</em> → crie credencial <em>ID do cliente OAuth (App para computador)</em> → baixe o JSON e salve como <code>credentials/youtube_client_secret.json</code> → clique em <strong>Conectar YouTube</strong> acima.<br/>
+        <strong>TikTok (3 min, grátis):</strong> Crie um app no <a href="https://developers.tiktok.com/" target="_blank" style="color:var(--gold);">TikTok for Developers</a> → adicione <em>Content Posting API</em> e <em>Login Kit</em> → coloque Redirect URI <code>http://127.0.0.1:8765/oauth/tiktok/callback</code> → cole <code>TIKTOK_CLIENT_KEY</code> e <code>TIKTOK_CLIENT_SECRET</code> no <code>.env</code> → clique em <strong>Conectar TikTok</strong> acima.<br/>
+        <em>Guia detalhado salvo em <code>GUIA_CONTAS_YOUTUBE_TIKTOK_KWAI.md</code> na pasta do projeto.</em>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  let selectedStyle = "ilustracao";
+  let currentVideo = null;
+  let allVideos = [];
+  let polling = null;
+
+  function openTab(name, btn) {
+    document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.getElementById("tab-" + name).classList.add("active");
+    if (btn) btn.classList.add("active");
+    if (name === "agenda") { loadAutopilot(); loadAgenda(); }
+    if (name === "contas") { loadAccounts(); }
+  }
+
+  document.querySelectorAll(".style-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".style-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      selectedStyle = btn.dataset.style;
+    });
+  });
+
+  function showVideo(item) {
+    if (!item || !item.url) return;
+    currentVideo = item;
+    document.getElementById("player").src = item.url + "?t=" + Date.now();
+    document.getElementById("videoMeta").innerHTML =
+      `<strong style="color:#ffd447">${item.title || item.folder}</strong><br>${item.bible_reference || ""}`;
+    document.getElementById("videoActions").style.display = "flex";
+  }
+
+  async function loadVideos() {
+    const res = await fetch("/api/videos");
+    allVideos = await res.json();
+    const box = document.getElementById("historyList");
+    const sel = document.getElementById("schedFolder");
+    sel.innerHTML = '<option value="">✨ Gerar história bíblica nova automaticamente na hora</option>' +
+      allVideos.map(v => `<option value="${v.folder}">${v.title} (${v.folder})</option>`).join("");
+
+    if (!allVideos.length) {
+      box.innerHTML = '<div style="font-size:12px;color:#777">Nenhum vídeo ainda.</div>';
+      currentVideo = null;
+      const player = document.getElementById("player");
+      player.pause(); player.removeAttribute("src"); player.load();
+      document.getElementById("videoMeta").textContent = "O vídeo pronto aparecerá aqui";
+      document.getElementById("videoActions").style.display = "none";
+      return;
+    }
+    box.innerHTML = allVideos.slice(0, 12).map(v => `
+      <div class="list-item" style="cursor:pointer;" onclick='showVideo(${JSON.stringify(v).replace(/'/g, "&apos;")})'>
+        <div style="flex:1;min-width:150px;">
+          <div style="font-size:12.5px;">${v.title}</div>
+          <div style="font-size:11px;color:var(--gold);">${v.bible_reference || v.style || ""} · ${v.size_mb} MB</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span title="Assistir">▶</span>
+          <button class="btn-sec btn-danger" style="padding:4px 8px;font-size:12px;" title="Apagar vídeo e remover do histórico"
+            onclick='deleteVideo(event, ${JSON.stringify(v.folder)}, ${JSON.stringify(v.title)})'>🗑️</button>
+        </div>
+      </div>
+    `).join("");
+    if (!currentVideo || !allVideos.some(v => v.folder === currentVideo.folder)) {
+      showVideo(allVideos[0]);
+    }
+  }
+
+  async function deleteVideo(ev, folder, title) {
+    ev.stopPropagation();
+    if (!confirm(`Apagar permanentemente "${title}" e remover do histórico de histórias já criadas?`)) return;
+    if (currentVideo && currentVideo.folder === folder) {
+      const player = document.getElementById("player");
+      player.pause();
+      player.removeAttribute("src");
+      player.load();
+      currentVideo = null;
+    }
+    const res = await fetch("/api/videos/delete", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({folder})
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      alert(data.error || "Não foi possível apagar o vídeo.");
+      return;
+    }
+    await loadVideos();
+  }
+
+  function quickScheduleCurrent() {
+    if (!currentVideo) return;
+    document.getElementById("schedFolder").value = currentVideo.folder;
+    const d = new Date(Date.now() + 30 * 60000);
+    const localIso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    document.getElementById("schedDate").value = localIso;
+    openTab("agenda", document.querySelectorAll(".tab-btn")[1]);
+  }
+
+  async function copyKwaiCurrent() {
+    if (!currentVideo) return;
+    await navigator.clipboard.writeText(currentVideo.kwai_caption || currentVideo.title);
+    await fetch("/api/open-folder", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({folder: currentVideo.folder})
+    });
+    window.open("https://studio.kwai.com/", "_blank");
+    alert("Legenda + hashtags copiadas! A pasta do vídeo e o Kwai Studio foram abertos.");
+  }
+
+  async function openCurrentFolder() {
+    if (!currentVideo) return;
+    await fetch("/api/open-folder", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({folder: currentVideo.folder})
+    });
+  }
+
+  async function startGeneration() {
+    const btn = document.getElementById("goBtn");
+    btn.disabled = true;
+    document.getElementById("errBox").style.display = "none";
+    const res = await fetch("/api/generate", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        topic: document.getElementById("topic").value.trim(),
+        style: selectedStyle,
+        voice: document.getElementById("voice").value,
+        duration: parseInt(document.getElementById("duration").value, 10),
+        music: document.getElementById("music").checked
+      })
+    });
+    if (!res.ok) { alert("Erro: " + await res.text()); btn.disabled = false; return; }
+    if (!polling) polling = setInterval(pollStatus, 1000);
+    pollStatus();
+  }
+
+  let wasRunning = false;
+  async function pollStatus() {
+    const st = await (await fetch("/api/status")).json();
+    document.getElementById("bar").style.width = (st.percent || 0) + "%";
+    document.getElementById("status").textContent = st.status_text || "";
+    const logEl = document.getElementById("logs");
+    const newLogs = (st.logs || []).join("\\n");
+    if (logEl.textContent !== newLogs) {
+      logEl.textContent = newLogs;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    const errBox = document.getElementById("errBox");
+    errBox.style.display = st.error ? "block" : "none";
+    errBox.textContent = st.error || "";
+    document.getElementById("goBtn").disabled = st.running;
+
+    // Se a aba Agenda estiver aberta ou algo estiver rodando, atualiza a fila ao vivo!
+    const agendaVisible = document.getElementById("tab-agenda").classList.contains("active");
+    if (st.running && agendaVisible) {
+      loadAgenda();
+    }
+    if (wasRunning && !st.running) {
+      if (st.last_video) showVideo(st.last_video);
+      loadVideos();
+      if (agendaVisible) loadAgenda();
+    }
+    wasRunning = !!st.running;
+  }
+
+  // --- AGENDA & PILOTO AUTOMÁTICO ---
+  async function loadAutopilot() {
+    const cfg = await (await fetch("/api/autopilot")).json();
+    document.getElementById("pilotEnabled").checked = !!cfg.enabled;
+    document.getElementById("pilotLabel").textContent = "Piloto Automático: " + (cfg.enabled ? "LIGADO ✅" : "DESLIGADO");
+    document.getElementById("pilotTimes").value = (cfg.daily_times || ["12:00", "19:00"]).join(", ");
+    document.getElementById("pilotStyle").value = cfg.style || "ilustracao";
+    document.getElementById("pilotLead").value = cfg.lead_minutes || 18;
+    const plats = cfg.platforms || [];
+    document.getElementById("pilotYt").checked = plats.includes("youtube");
+    document.getElementById("pilotTt").checked = plats.includes("tiktok");
+    document.getElementById("pilotKw").checked = plats.includes("kwai");
+  }
+
+  async function saveAutopilot() {
+    const platforms = [];
+    if (document.getElementById("pilotYt").checked) platforms.push("youtube");
+    if (document.getElementById("pilotTt").checked) platforms.push("tiktok");
+    if (document.getElementById("pilotKw").checked) platforms.push("kwai");
+    const res = await fetch("/api/autopilot", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        enabled: document.getElementById("pilotEnabled").checked,
+        daily_times: document.getElementById("pilotTimes").value,
+        style: document.getElementById("pilotStyle").value,
+        lead_minutes: parseInt(document.getElementById("pilotLead").value, 10) || 18,
+        platforms
+      })
+    });
+    if (res.ok) {
+      await loadAutopilot();
+      await loadAgenda();
+      alert("Configurações do Piloto Automático salvas!");
+    }
+  }
+
+  async function addManualSchedule() {
+    const dt = document.getElementById("schedDate").value;
+    if (!dt) { alert("Escolha a data e hora do agendamento."); return; }
+    const platforms = [];
+    if (document.getElementById("schedYt").checked) platforms.push("youtube");
+    if (document.getElementById("schedTt").checked) platforms.push("tiktok");
+    if (document.getElementById("schedKw").checked) platforms.push("kwai");
+    if (!platforms.length) { alert("Selecione pelo menos uma plataforma."); return; }
+
+    const res = await fetch("/api/agenda/add", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        folder: document.getElementById("schedFolder").value || null,
+        scheduled_at: dt,
+        platforms
+      })
+    });
+    if (!res.ok) { alert("Erro: " + await res.text()); return; }
+    loadAgenda();
+  }
+
+  async function loadAgenda() {
+    const items = await (await fetch("/api/agenda")).json();
+    const box = document.getElementById("agendaList");
+    if (!items.length) {
+      box.innerHTML = '<div style="font-size:13px;color:var(--muted);">Nenhum vídeo agendado ainda. Ligue o Piloto Automático ou agende manualmente acima.</div>';
+      return;
+    }
+    box.innerHTML = items.map(it => {
+      const stClass = it.status === "published" ? "b-ok" : (it.status === "failed" ? "b-err" : "b-warn");
+      const platHtml = (it.platforms || []).map(p => {
+        const r = (it.results || {})[p];
+        if (!r) return `<span class="badge">${p}: aguardando</span>`;
+        if (r.ok) {
+          const link = r.url ? ` <a href="${r.url}" target="_blank" style="color:var(--ok);">abrir</a>` : "";
+          return `<span class="badge b-ok">${p}: ok${link}</span>`;
+        }
+        return `<span class="badge b-err" title="${(r.error || '').replace(/"/g, '&quot;')}">${p}: erro</span>`;
+      }).join("");
+      const isBusy = it.status === "generating" || it.status === "publishing";
+      const pct = Math.max(0, Math.min(100, parseInt(it.progress_pct || (isBusy ? 8 : 0), 10)));
+      const pMsg = it.progress_msg || (it.status === "generating" ? "Gerando vídeo em andamento..." : "Publicando...");
+      const progressBlock = isBusy
+        ? `<div style="margin-top:8px;max-width:520px;">
+             <div style="font-size:12px;color:var(--gold);font-weight:600;">⏳ ${pct}% — ${pMsg}</div>
+             <div class="bar-bg" style="height:7px;margin-top:5px;"><div class="bar-fill" style="width:${pct}%;"></div></div>
+           </div>`
+        : (it.progress_msg && it.status !== "scheduled"
+            ? `<div style="font-size:11.5px;color:var(--muted);margin-top:4px;">${it.progress_msg}</div>`
+            : "");
+
+      return `
+        <div class="list-item">
+          <div style="flex:1;min-width:240px;">
+            <div><strong>${it.title}</strong> <span class="badge ${stClass}">${it.status}</span> <span class="badge">${it.source}</span></div>
+            <div style="font-size:12px;color:var(--muted);margin:4px 0;">🕒 ${it.scheduled_at.replace("T", " ")}</div>
+            <div>${platHtml}</div>
+            ${progressBlock}
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn-sec" ${isBusy ? "disabled" : ""} onclick="publishNow('${it.id}')">▶ Publicar agora</button>
+            <button class="btn-sec btn-danger" onclick="deleteAgenda('${it.id}')">🗑️</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  async function publishNow(id) {
+    if (!confirm("Publicar/processar este item agora nas plataformas selecionadas?")) return;
+    await fetch("/api/agenda/publish-now", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({id})
+    });
+    setTimeout(loadAgenda, 1200);
+  }
+
+  async function deleteAgenda(id) {
+    await fetch("/api/agenda/delete", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({id})
+    });
+    loadAgenda();
+  }
+
+  // --- CONTAS ---
+  async function loadAccounts() {
+    const data = await (await fetch("/api/accounts")).json();
+    const yt = data.youtube || {};
+    document.getElementById("ytStatus").innerHTML = yt.connected
+      ? `<span class="badge b-ok">Conectado: ${yt.channel_title || "YouTube"}</span>`
+      : (yt.has_client_secret
+          ? `<span class="badge b-warn">Pronto para conectar (clique abaixo)</span>`
+          : `<span class="badge b-err">Falta credentials/youtube_client_secret.json</span>`);
+
+    const tt = data.tiktok || {};
+    document.getElementById("ttStatus").innerHTML = tt.connected
+      ? `<span class="badge b-ok">Conectado: ${tt.display_name || "TikTok"} (${tt.publish_mode})</span>`
+      : (tt.has_keys
+          ? `<span class="badge b-warn">Chaves no .env — clique em Conectar TikTok</span>`
+          : `<span class="badge b-err">Faltam TIKTOK_CLIENT_KEY / SECRET no .env</span>`);
+  }
+
+  async function connectYouTube() {
+    const res = await fetch("/api/accounts/youtube/connect", {method: "POST"});
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || "Erro ao conectar YouTube"); return; }
+    alert("YouTube conectado: " + (data.channel_title || "OK"));
+    loadAccounts();
+  }
+
+  async function disconnectYouTube() {
+    await fetch("/api/accounts/youtube/disconnect", {method: "POST"});
+    loadAccounts();
+  }
+
+  async function connectTikTok() {
+    const res = await fetch("/api/accounts/tiktok/auth-url");
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || "Erro ao iniciar login TikTok"); return; }
+    window.open(data.url, "_blank");
+  }
+
+  async function finishTikTokFromUrl() {
+    const val = document.getElementById("ttCallbackUrl").value.trim();
+    if (!val) { alert("Cole a URL completa que abriu após autorizar no TikTok."); return; }
+    const res = await fetch("/api/accounts/tiktok/complete-url", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({url: val})
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || "Erro ao concluir conexão TikTok"); return; }
+    document.getElementById("ttCallbackUrl").value = "";
+    alert("TikTok conectado com sucesso: " + (data.display_name || "Conta TikTok"));
+    loadAccounts();
+  }
+
+  async function disconnectTikTok() {
+    await fetch("/api/accounts/tiktok/disconnect", {method: "POST"});
+    loadAccounts();
+  }
+
+  // Inicialização + atualização contínua (detecta automaticamente quando o Piloto Automático começa a gerar!)
+  const defDt = new Date(Date.now() + 60 * 60000);
+  document.getElementById("schedDate").value = new Date(defDt.getTime() - defDt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  loadVideos();
+  pollStatus();
+  loadAccounts();
+  setInterval(pollStatus, 2000);
+</script>
+</body>
+</html>
+"""
+
+
+class StudioHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _send_json(self, data: Any, status: int = 200) -> None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_html(self, html: str, status: int = 200) -> None:
+        body = html.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_video_file(self, file_path: Path) -> None:
+        if not file_path.exists() or not file_path.is_file():
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+
+        file_size = file_path.stat().st_size
+        range_header = self.headers.get("Range")
+        start = 0
+        end = file_size - 1
+        status = HTTPStatus.OK
+
+        if range_header and range_header.startswith("bytes="):
+            parts = range_header.replace("bytes=", "").split("-")
+            if parts[0]:
+                start = int(parts[0])
+            if len(parts) > 1 and parts[1]:
+                end = min(int(parts[1]), file_size - 1)
+            status = HTTPStatus.PARTIAL_CONTENT
+
+        length = max(0, end - start + 1)
+        self.send_response(status)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == HTTPStatus.PARTIAL_CONTENT:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.end_headers()
+
+        with open(file_path, "rb") as f:
+            f.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = f.read(min(1024 * 256, remaining))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+                remaining -= len(chunk)
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path in ("/", "/index.html"):
+            self._send_html(HTML_PAGE)
+            return
+
+        if path == "/api/status":
+            self._send_json(JOB.snapshot())
+            return
+
+        if path == "/api/videos":
+            self._send_json(_list_recent_videos())
+            return
+
+        if path == "/api/accounts":
+            self._send_json(
+                {
+                    "youtube": get_youtube_status(),
+                    "tiktok": get_tiktok_status(),
+                    "kwai": {"studio_url": KWAI_STUDIO_URL},
+                }
+            )
+            return
+
+        if path == "/api/accounts/tiktok/auth-url":
+            try:
+                self._send_json({"url": build_tiktok_auth_url()})
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if path == "/oauth/tiktok/callback":
+            qs = urllib.parse.parse_qs(parsed.query)
+            code = (qs.get("code") or [""])[0]
+            state = (qs.get("state") or [""])[0]
+            err = (qs.get("error_description") or qs.get("error") or [""])[0]
+            if err or not code:
+                self._send_html(
+                    f"<h2>Erro ao conectar TikTok</h2><p>{err or 'Código não recebido.'}</p>",
+                    status=400,
+                )
+                return
+            try:
+                info = complete_tiktok_oauth(code, state)
+                self._send_html(
+                    f"<body style='font-family:sans-serif;background:#12100e;color:#f5f1eb;padding:32px'>"
+                    f"<h2 style='color:#ffd447'>TikTok conectado com sucesso!</h2>"
+                    f"<p>Conta: <strong>{info.get('display_name', 'TikTok')}</strong></p>"
+                    f"<p>Você já pode fechar esta aba e voltar ao AutoVideo Bíblico AI.</p></body>"
+                )
+            except Exception as exc:
+                self._send_html(f"<h2>Falha ao concluir login TikTok</h2><p>{exc}</p>", status=500)
+            return
+
+        if path == "/api/agenda":
+            self._send_json(list_agenda())
+            return
+
+        if path == "/api/autopilot":
+            self._send_json(get_autopilot_config())
+            return
+
+        if path.startswith("/output/"):
+            rel = urllib.parse.unquote(path[len("/output/") :])
+            candidate = (OUTPUT_DIR / rel).resolve()
+            if str(candidate).startswith(str(OUTPUT_DIR.resolve())) and candidate.suffix.lower() == ".mp4":
+                self._serve_video_file(candidate)
+                return
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            payload = {}
+
+        if self.path == "/api/generate":
+            topic_label = payload.get("topic") or "História bíblica inédita (sorteada)"
+            if not JOB.start(topic_label):
+                self._send_json({"error": "Já existe uma geração em andamento."}, status=409)
+                return
+            threading.Thread(target=_run_generation_thread, args=(payload,), daemon=True).start()
+            self._send_json({"ok": True})
+            return
+
+        if self.path == "/api/open-folder":
+            folder = str(payload.get("folder") or "").strip()
+            target = (OUTPUT_DIR / folder / "video_final.mp4").resolve()
+            if os.name == "nt" and target.exists() and str(target).startswith(str(OUTPUT_DIR.resolve())):
+                subprocess.Popen(["explorer", f"/select,{target}"])
+            self._send_json({"ok": True})
+            return
+
+        if self.path == "/api/videos/delete":
+            try:
+                res = _delete_video_folder(str(payload.get("folder") or ""))
+                self._send_json(res)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/autopilot":
+            cfg = save_autopilot_config(payload)
+            if cfg.get("enabled"):
+                ensure_autopilot_slots()
+            self._send_json(cfg)
+            return
+
+        if self.path == "/api/agenda/add":
+            try:
+                item = add_schedule_item(
+                    scheduled_at=str(payload.get("scheduled_at") or ""),
+                    platforms=list(payload.get("platforms") or ["youtube", "tiktok", "kwai"]),
+                    folder=payload.get("folder") or None,
+                    topic=payload.get("topic") or None,
+                    source="manual",
+                )
+                self._send_json(item)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/agenda/delete":
+            ok = delete_schedule_item(str(payload.get("id") or ""))
+            self._send_json({"ok": ok})
+            return
+
+        if self.path == "/api/agenda/publish-now":
+            item_id = str(payload.get("id") or "")
+            threading.Thread(
+                target=publish_schedule_item,
+                kwargs={
+                    "item_id": item_id,
+                    "force_now": True,
+                    "on_log": JOB.log_only,
+                    "on_progress": JOB.progress,
+                    "on_state_change": JOB.set_external_running,
+                },
+                daemon=True,
+            ).start()
+            self._send_json({"ok": True})
+            return
+
+        if self.path == "/api/accounts/youtube/connect":
+            try:
+                info = authorize_youtube()
+                self._send_json(info)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/accounts/youtube/disconnect":
+            disconnect_youtube()
+            self._send_json({"ok": True})
+            return
+
+        if self.path == "/api/accounts/tiktok/complete-url":
+            try:
+                info = complete_tiktok_oauth_from_url(str(payload.get("url") or ""))
+                self._send_json({"ok": True, "display_name": info.get("display_name", "Conta TikTok")})
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/accounts/tiktok/disconnect":
+            disconnect_tiktok()
+            self._send_json({"ok": True})
+            return
+
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+
+def main() -> None:
+    url = f"http://{HOST}:{PORT}"
+    SCHEDULER.start()
+    server = ThreadingHTTPServer((HOST, PORT), StudioHandler)
+    print(f"AutoVideo Bíblico AI rodando em {url}")
+    print("Piloto automático e agendador ativos em segundo plano.")
+    print("Feche esta janela quando quiser encerrar o painel.")
+    threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        SCHEDULER.stop()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,574 @@
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable
+
+from src.config import AppConfig
+from src.pipeline import run_video_pipeline
+from src.publishers.kwai_packager import prepare_kwai_package
+from src.publishers.tiktok_publisher import upload_to_tiktok
+from src.publishers.youtube_publisher import get_youtube_status, upload_to_youtube
+
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+OUTPUT_DIR = ROOT_DIR / "output"
+AGENDA_PATH = OUTPUT_DIR / "agenda.json"
+AUTOPILOT_PATH = OUTPUT_DIR / "piloto_config.json"
+
+VALID_PLATFORMS = ("youtube", "tiktok", "kwai")
+
+DEFAULT_AUTOPILOT: dict[str, Any] = {
+    "enabled": False,
+    "daily_times": ["12:00", "19:00"],
+    "platforms": ["youtube", "tiktok", "kwai"],
+    "style": "ilustracao",
+    "voice": "pt-BR-AntonioNeural",
+    "duration": 72,
+    "music": True,
+    "lead_minutes": 18,
+}
+
+_STATE_LOCK = threading.Lock()
+
+
+def _parse_local_dt(iso_str: str) -> datetime:
+    cleaned = iso_str.strip().replace("Z", "")
+    for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(cleaned[:19], fmt)
+        except ValueError:
+            continue
+    return datetime.fromisoformat(cleaned)
+
+
+def _local_now() -> datetime:
+    return datetime.now()
+
+
+def _load_json(path: Path, default: Any) -> Any:
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def _save_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def get_autopilot_config() -> dict[str, Any]:
+    with _STATE_LOCK:
+        saved = _load_json(AUTOPILOT_PATH, {})
+        merged = dict(DEFAULT_AUTOPILOT)
+        if isinstance(saved, dict):
+            merged.update(saved)
+        return merged
+
+
+def save_autopilot_config(updates: dict[str, Any]) -> dict[str, Any]:
+    with _STATE_LOCK:
+        current = _load_json(AUTOPILOT_PATH, {})
+        cfg = dict(DEFAULT_AUTOPILOT)
+        if isinstance(current, dict):
+            cfg.update(current)
+
+        if "enabled" in updates:
+            cfg["enabled"] = bool(updates["enabled"])
+        if "daily_times" in updates:
+            raw_times = updates["daily_times"]
+            if isinstance(raw_times, str):
+                raw_times = [t.strip() for t in raw_times.split(",") if t.strip()]
+            valid_times = sorted(
+                {t for t in raw_times if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(t).strip())}
+            )
+            if valid_times:
+                cfg["daily_times"] = valid_times
+        if "platforms" in updates:
+            plats = [p for p in updates["platforms"] if p in VALID_PLATFORMS]
+            cfg["platforms"] = plats or ["youtube"]
+        if "style" in updates and str(updates["style"]).strip():
+            cfg["style"] = str(updates["style"]).strip().lower()
+        if "voice" in updates and str(updates["voice"]).strip():
+            cfg["voice"] = str(updates["voice"]).strip()
+        if "duration" in updates:
+            cfg["duration"] = max(35, min(110, int(updates["duration"])))
+        if "music" in updates:
+            cfg["music"] = bool(updates["music"])
+        if "lead_minutes" in updates:
+            cfg["lead_minutes"] = max(5, min(60, int(updates["lead_minutes"])))
+
+        _save_json(AUTOPILOT_PATH, cfg)
+        return cfg
+
+
+def list_agenda() -> list[dict[str, Any]]:
+    with _STATE_LOCK:
+        items = _load_json(AGENDA_PATH, [])
+        if not isinstance(items, list):
+            return []
+        return sorted(items, key=lambda x: str(x.get("scheduled_at", "")), reverse=False)
+
+
+def _write_agenda(items: list[dict[str, Any]]) -> None:
+    _save_json(AGENDA_PATH, items)
+
+
+def _read_video_metadata(folder_name: str) -> dict[str, Any]:
+    folder = OUTPUT_DIR / folder_name
+    mp4 = folder / "video_final.mp4"
+    if not mp4.exists():
+        raise FileNotFoundError(f"Vídeo não encontrado em output/{folder_name}/video_final.mp4")
+
+    meta = {
+        "title": folder_name,
+        "description": "História bíblica inspiradora.",
+        "hashtags": ["#historiasbiblicas", "#biblia", "#fe", "#shorts"],
+        "bible_reference": "",
+        "topic": folder_name,
+    }
+    script_json = folder / "script.json"
+    if script_json.exists():
+        try:
+            data = json.loads(script_json.read_text(encoding="utf-8"))
+            meta["title"] = data.get("title") or meta["title"]
+            meta["description"] = data.get("description") or meta["description"]
+            meta["hashtags"] = data.get("hashtags") or meta["hashtags"]
+            meta["bible_reference"] = data.get("bible_reference") or ""
+            meta["topic"] = data.get("topic") or meta["topic"]
+        except Exception:
+            pass
+    return meta
+
+
+def add_schedule_item(
+    scheduled_at: str,
+    platforms: list[str],
+    folder: str | None = None,
+    topic: str | None = None,
+    source: str = "manual",
+    slot_key: str | None = None,
+) -> dict[str, Any]:
+    """Adiciona um agendamento manual (vídeo já existente ou novo) ou automático à fila."""
+    dt = _parse_local_dt(scheduled_at)
+    iso_local = dt.strftime("%Y-%m-%dT%H:%M")
+    clean_plats = [p for p in platforms if p in VALID_PLATFORMS]
+    if not clean_plats:
+        raise ValueError("Selecione pelo menos uma plataforma (youtube, tiktok ou kwai).")
+
+    title = (topic or "História bíblica inédita (será gerada automaticamente)").strip()
+    description = ""
+    hashtags = ["#historiasbiblicas", "#biblia", "#fe", "#shorts"]
+    bible_ref = ""
+
+    if folder:
+        meta = _read_video_metadata(folder)
+        title = meta["title"]
+        description = meta["description"]
+        hashtags = meta["hashtags"]
+        bible_ref = meta["bible_reference"]
+        topic = meta["topic"]
+
+    item: dict[str, Any] = {
+        "id": uuid.uuid4().hex[:10],
+        "source": source,
+        "slot_key": slot_key,
+        "scheduled_at": iso_local,
+        "platforms": clean_plats,
+        "folder": folder,
+        "topic": topic,
+        "title": title,
+        "description": description,
+        "hashtags": hashtags,
+        "bible_reference": bible_ref,
+        "status": "scheduled",
+        "results": {},
+        "created_at": _local_now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+    with _STATE_LOCK:
+        items = _load_json(AGENDA_PATH, [])
+        if not isinstance(items, list):
+            items = []
+        items.append(item)
+        _write_agenda(items)
+    return item
+
+
+def delete_schedule_item(item_id: str) -> bool:
+    with _STATE_LOCK:
+        items = _load_json(AGENDA_PATH, [])
+        if not isinstance(items, list):
+            return False
+        new_items = [x for x in items if x.get("id") != item_id]
+        if len(new_items) == len(items):
+            return False
+        _write_agenda(new_items)
+        return True
+
+
+def _update_item(item_id: str, updater: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
+    with _STATE_LOCK:
+        items = _load_json(AGENDA_PATH, [])
+        if not isinstance(items, list):
+            return None
+        target = None
+        for it in items:
+            if it.get("id") == item_id:
+                updater(it)
+                target = dict(it)
+                break
+        if target is not None:
+            _write_agenda(items)
+        return target
+
+
+def ensure_autopilot_slots() -> list[dict[str, Any]]:
+    """Garante que os horários fixos configurados para hoje e amanhã existam na fila quando o piloto está ligado."""
+    cfg = get_autopilot_config()
+    if not cfg.get("enabled"):
+        return []
+
+    now = _local_now()
+    created: list[dict[str, Any]] = []
+    existing = list_agenda()
+    existing_keys = {x.get("slot_key") for x in existing if x.get("slot_key")}
+
+    for day_offset in (0, 1):
+        day = (now + timedelta(days=day_offset)).date()
+        for hhmm in cfg.get("daily_times") or []:
+            hour, minute = [int(v) for v in hhmm.split(":")]
+            slot_dt = datetime(day.year, day.month, day.day, hour, minute)
+            # Só agenda horários futuros (ou até 5 min atrás caso o PC tenha acabado de ligar)
+            if slot_dt < now - timedelta(minutes=5):
+                continue
+            slot_key = f"{day.isoformat()}_{hhmm}"
+            if slot_key in existing_keys:
+                continue
+            item = add_schedule_item(
+                scheduled_at=slot_dt.strftime("%Y-%m-%dT%H:%M"),
+                platforms=list(cfg.get("platforms") or ["youtube", "tiktok", "kwai"]),
+                folder=None,
+                topic=None,
+                source="autopilot",
+                slot_key=slot_key,
+            )
+            existing_keys.add(slot_key)
+            created.append(item)
+
+    return created
+
+
+def _ensure_video_for_item(
+    item: dict[str, Any],
+    on_log: Callable[[str], None] | None = None,
+    on_progress: Callable[[int, str], None] | None = None,
+) -> dict[str, Any]:
+    """Se o item agendado ainda não tem vídeo gerado, gera automaticamente uma história bíblica inédita."""
+    if item.get("folder"):
+        return item
+
+    cfg_pilot = get_autopilot_config()
+    app_cfg = AppConfig.from_env(ROOT_DIR / ".env")
+    app_cfg.output_dir = OUTPUT_DIR
+    app_cfg.music_dir = ROOT_DIR / "assets" / "music"
+    app_cfg.visual_style = cfg_pilot.get("style") or app_cfg.visual_style
+    app_cfg.tts_voice = cfg_pilot.get("voice") or app_cfg.tts_voice
+    app_cfg.target_duration_seconds = int(cfg_pilot.get("duration") or app_cfg.target_duration_seconds)
+    app_cfg.music_enabled = bool(cfg_pilot.get("music", True))
+
+    start_msg = f"Gerando vídeo agendado ({item['scheduled_at'].replace('T', ' ')})..."
+    _update_item(
+        item["id"],
+        lambda it: it.update({"status": "generating", "progress_pct": 3, "progress_msg": start_msg}),
+    )
+    if on_progress:
+        on_progress(3, f"[Agenda] {start_msg}")
+    elif on_log:
+        on_log(f"[Agenda] {start_msg}")
+
+    def handle_progress(pct: int, msg: str) -> None:
+        _update_item(
+            item["id"],
+            lambda it, p=pct, m=msg: it.update({"progress_pct": p, "progress_msg": m}),
+        )
+        if on_progress:
+            on_progress(pct, f"[Agenda] {msg}")
+        elif on_log:
+            on_log(f"[Agenda {pct}%] {msg}")
+
+    result = run_video_pipeline(
+        topic=item.get("topic") or None,
+        config=app_cfg,
+        on_progress=handle_progress,
+    )
+
+    updated = _update_item(
+        item["id"],
+        lambda it: it.update(
+            {
+                "folder": result.project_dir.name,
+                "topic": result.script.topic,
+                "title": result.script.title,
+                "description": result.script.description,
+                "hashtags": result.script.hashtags,
+                "bible_reference": result.script.bible_reference,
+                "status": "scheduled",
+                "progress_pct": 100,
+                "progress_msg": "Vídeo gerado! Aguardando publicação...",
+            }
+        ),
+    )
+    return updated or item
+
+
+def publish_schedule_item(
+    item_id: str,
+    force_now: bool = False,
+    on_log: Callable[[str], None] | None = None,
+    on_progress: Callable[[int, str], None] | None = None,
+    on_state_change: Callable[[bool], None] | None = None,
+) -> dict[str, Any]:
+    """Executa a publicação (ou agendamento nativo no YouTube) de um item da fila."""
+    items = list_agenda()
+    item = next((x for x in items if x.get("id") == item_id), None)
+    if not item:
+        raise ValueError(f"Agendamento '{item_id}' não encontrado.")
+
+    if on_state_change:
+        on_state_change(True)
+
+    try:
+        # Garante que o vídeo exista (gera na hora se for um slot automático)
+        if not item.get("folder"):
+            item = _ensure_video_for_item(item, on_log=on_log, on_progress=on_progress)
+
+        video_path = OUTPUT_DIR / str(item["folder"]) / "video_final.mp4"
+        if not video_path.exists():
+            raise FileNotFoundError(f"Vídeo não encontrado: {video_path}")
+
+        scheduled_dt = _parse_local_dt(item["scheduled_at"])
+        now = _local_now()
+        local_tz = datetime.now().astimezone().tzinfo
+        publish_at_utc = None if force_now else scheduled_dt.replace(tzinfo=local_tz)
+
+        _update_item(
+            item_id,
+            lambda it: it.update(
+                {"status": "publishing", "progress_pct": 92, "progress_msg": "Enviando para plataformas..."}
+            ),
+        )
+        if on_progress:
+            on_progress(92, f"[Agenda] Enviando '{item.get('title')}' para as plataformas...")
+
+        results: dict[str, Any] = dict(item.get("results") or {})
+        platforms = list(item.get("platforms") or [])
+        title = str(item.get("title") or "História Bíblica")
+        description = str(item.get("description") or title)
+        hashtags = list(item.get("hashtags") or ["#historiasbiblicas", "#biblia", "#fe", "#shorts"])
+        caption = f"{title}\n\n{description}\n\n{' '.join(hashtags)}".strip()
+
+        for plat in platforms:
+            if (results.get(plat) or {}).get("ok"):
+                continue
+            try:
+                if plat == "youtube":
+                    msg = f"Enviando '{title}' para YouTube Shorts..."
+                    _update_item(item_id, lambda it, m=msg: it.update({"progress_msg": m}))
+                    if on_progress:
+                        on_progress(94, f"[Agenda] {msg}")
+                    elif on_log:
+                        on_log(f"[Agenda] {msg}")
+                    res = upload_to_youtube(
+                        video_path=video_path,
+                        title=title,
+                        description=description,
+                        hashtags=hashtags,
+                        publish_at_utc=publish_at_utc,
+                    )
+                    results["youtube"] = res
+                elif plat == "tiktok":
+                    if not force_now and scheduled_dt > now + timedelta(seconds=30):
+                        continue
+                    msg = f"Enviando '{title}' para TikTok..."
+                    _update_item(item_id, lambda it, m=msg: it.update({"progress_msg": m}))
+                    if on_progress:
+                        on_progress(96, f"[Agenda] {msg}")
+                    elif on_log:
+                        on_log(f"[Agenda] {msg}")
+                    res = upload_to_tiktok(video_path=video_path, caption=caption)
+                    results["tiktok"] = res
+                elif plat == "kwai":
+                    msg = "Preparando pacote 1-clique para Kwai..."
+                    _update_item(item_id, lambda it, m=msg: it.update({"progress_msg": m}))
+                    if on_progress:
+                        on_progress(98, f"[Agenda] {msg}")
+                    elif on_log:
+                        on_log(f"[Agenda] {msg}")
+                    res = prepare_kwai_package(
+                        video_path=video_path,
+                        title=title,
+                        description=description,
+                        hashtags=hashtags,
+                    )
+                    results["kwai"] = res
+            except Exception as exc:
+                results[plat] = {"ok": False, "error": str(exc)}
+                if on_log:
+                    on_log(f"[Agenda] Erro em {plat}: {exc}")
+
+        done_ok = [p for p in platforms if (results.get(p) or {}).get("ok")]
+        failed = [p for p in platforms if p in results and not (results.get(p) or {}).get("ok")]
+        pending = [p for p in platforms if p not in results]
+
+        if len(done_ok) == len(platforms):
+            final_status = "published"
+            final_msg = "Publicado com sucesso!"
+        elif pending and not failed:
+            final_status = "scheduled"
+            final_msg = "Aguardando horário das plataformas restantes..."
+        elif done_ok and failed:
+            final_status = "partial"
+            final_msg = "Publicação parcial (verifique detalhes por plataforma)"
+        else:
+            final_status = "failed"
+            final_msg = "Falha na publicação (passe o mouse no erro)"
+
+        updated = _update_item(
+            item_id,
+            lambda it: it.update(
+                {
+                    "results": results,
+                    "status": final_status,
+                    "progress_pct": 100 if final_status in ("published", "partial", "failed") else 95,
+                    "progress_msg": final_msg,
+                }
+            ),
+        )
+        if on_progress:
+            on_progress(100, f"[Agenda] {title}: {final_msg}")
+        return updated or item
+    finally:
+        if on_state_change:
+            on_state_change(False)
+
+
+class SchedulerEngine:
+    """Thread leve em segundo plano que mantém o Piloto Automático rodando nos horários fixos."""
+
+    def __init__(
+        self,
+        on_log: Callable[[str], None] | None = None,
+        on_progress: Callable[[int, str], None] | None = None,
+        on_state_change: Callable[[bool], None] | None = None,
+        poll_seconds: int = 20,
+    ) -> None:
+        self.on_log = on_log
+        self.on_progress = on_progress
+        self.on_state_change = on_state_change
+        self.poll_seconds = poll_seconds
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._busy_lock = threading.Lock()
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._loop, name="AutoVideoScheduler", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def tick_once(self) -> None:
+        if not self._busy_lock.acquire(blocking=False):
+            return
+        try:
+            ensure_autopilot_slots()
+            cfg = get_autopilot_config()
+            lead = timedelta(minutes=int(cfg.get("lead_minutes") or 18))
+            now = _local_now()
+
+            for item in list_agenda():
+                if item.get("status") != "scheduled":
+                    continue
+                try:
+                    sched_dt = _parse_local_dt(item["scheduled_at"])
+                except Exception:
+                    continue
+
+                # 1. Gera vídeo antecipadamente (lead_minutes antes do horário) se for slot do piloto automático
+                if not item.get("folder") and now >= (sched_dt - lead):
+                    if self.on_state_change:
+                        self.on_state_change(True)
+                    try:
+                        item = _ensure_video_for_item(
+                            item, on_log=self.on_log, on_progress=self.on_progress
+                        )
+                    except Exception as exc:
+                        _update_item(
+                            item["id"],
+                            lambda it, e=str(exc): it.update(
+                                {
+                                    "status": "failed",
+                                    "progress_pct": 0,
+                                    "progress_msg": f"Erro ao gerar vídeo: {e}",
+                                    "results": {"geracao": {"ok": False, "error": e}},
+                                }
+                            ),
+                        )
+                        if self.on_log:
+                            self.on_log(f"[Agenda] Erro ao gerar vídeo: {exc}")
+                        continue
+                    finally:
+                        if self.on_state_change:
+                            self.on_state_change(False)
+
+                if not item.get("folder"):
+                    continue
+
+                results = item.get("results") or {}
+                plats = item.get("platforms") or []
+
+                # 2. Se YouTube está conectado e na fila, já agenda nativamente no YouTube via publishAt!
+                yt_pending = "youtube" in plats and "youtube" not in results
+                if yt_pending and sched_dt > now + timedelta(minutes=3):
+                    if get_youtube_status().get("connected"):
+                        publish_schedule_item(
+                            item["id"],
+                            force_now=False,
+                            on_log=self.on_log,
+                            on_progress=self.on_progress,
+                            on_state_change=self.on_state_change,
+                        )
+                        continue
+
+                # 3. Quando chegar no horário agendado, publica nas plataformas pendentes (YouTube/TikTok/Kwai)
+                if now >= sched_dt:
+                    publish_schedule_item(
+                        item["id"],
+                        force_now=False,
+                        on_log=self.on_log,
+                        on_progress=self.on_progress,
+                        on_state_change=self.on_state_change,
+                    )
+        finally:
+            self._busy_lock.release()
+
+    def _loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.tick_once()
+            except Exception as exc:
+                if self.on_log:
+                    self.on_log(f"[Piloto] Aviso no ciclo: {exc}")
+            self._stop_event.wait(self.poll_seconds)

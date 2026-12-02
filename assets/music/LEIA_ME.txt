@@ -1,0 +1,2 @@
+Coloque aqui (opcionalmente) suas músicas instrumentais livres de direitos autorais (.mp3 ou .wav).
+Se esta pasta estiver vazia, o sistema gera automaticamente uma trilha sonora instrumental cinematográfica original (100% livre de copyright).

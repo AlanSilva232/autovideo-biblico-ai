@@ -1,0 +1,21 @@
+# LLM (Roteiro e Cenas)
+google-genai>=1.0.0
+requests>=2.32.0
+
+# Voz neural gratuita + timestamps por palavra
+edge-tts>=7.0.0
+
+# Edição de vídeo e renderização de legendas dinâmicas
+moviepy>=2.1.2
+imageio-ffmpeg>=0.5.1
+Pillow>=10.4.0
+numpy>=1.26.0
+
+# Publicação oficial YouTube Data API v3 (OAuth2)
+google-api-python-client>=2.150.0
+google-auth-oauthlib>=1.2.1
+google-auth-httplib2>=0.2.0
+
+# Utilitários e CLI
+python-dotenv>=1.0.1
+rich>=13.9.0
