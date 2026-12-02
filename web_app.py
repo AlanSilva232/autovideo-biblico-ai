@@ -430,7 +430,8 @@ HTML_PAGE = """<!DOCTYPE html>
         <div id="videoActions" style="display:none;gap:8px;margin-top:10px;flex-wrap:wrap;justify-content:center;">
           <button class="btn-sec" onclick="openCurrentFolder()">📂 Abrir pasta</button>
           <button class="btn-sec" onclick="quickScheduleCurrent()">📅 Agendar este vídeo</button>
-          <button class="btn-sec" onclick="copyKwaiCurrent()">📋 Copiar p/ Kwai</button>
+          <button class="btn-sec" onclick="copyCaptionCurrent()">📋 Copiar legenda</button>
+          <button class="btn-sec" onclick="copyKwaiCurrent()">🧡 Kwai</button>
         </div>
         <div style="width:100%;margin-top:16px;">
           <div style="font-size:12px;color:var(--muted);margin-bottom:8px;text-transform:uppercase;">Vídeos gerados</div>
@@ -666,6 +667,13 @@ HTML_PAGE = """<!DOCTYPE html>
     openTab("agenda", document.querySelectorAll(".tab-btn")[1]);
   }
 
+  async function copyCaptionCurrent() {
+    if (!currentVideo) return;
+    const text = (currentVideo.kwai_caption || currentVideo.title).replace(/\\s*#kwai\\b/gi, "").trim();
+    await navigator.clipboard.writeText(text);
+    alert("Título, descrição e hashtags copiados! É só colar no TikTok.");
+  }
+
   async function copyKwaiCurrent() {
     if (!currentVideo) return;
     await navigator.clipboard.writeText(currentVideo.kwai_caption || currentVideo.title);
@@ -833,13 +841,19 @@ HTML_PAGE = """<!DOCTYPE html>
             <div>${platHtml}</div>
             ${progressBlock}
           </div>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn-sec" onclick='copyAgendaCaption(${JSON.stringify((it.title || "") + "\\n\\n" + (it.description || "") + "\\n\\n" + (it.hashtags || []).join(" "))})'>📋 Legenda</button>
             <button class="btn-sec" ${isBusy ? "disabled" : ""} onclick="publishNow('${it.id}')">▶ Publicar agora</button>
             <button class="btn-sec btn-danger" onclick="deleteAgenda('${it.id}')">🗑️</button>
           </div>
         </div>
       `;
     }).join("");
+  }
+
+  async function copyAgendaCaption(text) {
+    await navigator.clipboard.writeText((text || "").trim());
+    alert("Descrição e hashtags copiadas! É só colar no TikTok ou Kwai.");
   }
 
   async function publishNow(id) {

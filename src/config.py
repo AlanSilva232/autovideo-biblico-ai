@@ -52,6 +52,10 @@ class AppConfig:
     music_volume: float
     music_dir: Path
 
+    # Identidade do canal (marca d'água discreta + assinatura no final)
+    channel_name: str
+    channel_handle: str
+
     # Vídeo e legendas
     video_width: int
     video_height: int
@@ -108,6 +112,8 @@ class AppConfig:
             music_enabled=music_enabled,
             music_volume=float(os.getenv("MUSIC_VOLUME", "0.18")),
             music_dir=Path(os.getenv("MUSIC_DIR", "assets/music")),
+            channel_name=os.getenv("CHANNEL_NAME", "Contos Religiosos").strip(),
+            channel_handle=os.getenv("CHANNEL_HANDLE", "@contosreligiosos254").strip(),
             video_width=int(os.getenv("VIDEO_WIDTH", "1080")),
             video_height=int(os.getenv("VIDEO_HEIGHT", "1920")),
             video_fps=int(os.getenv("VIDEO_FPS", "30")),

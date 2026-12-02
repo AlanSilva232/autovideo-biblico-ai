@@ -111,14 +111,14 @@ def main() -> int:
     topic = (args.topic or "").strip()
     if not topic:
         if args.random:
-            topic = pick_next_biblical_topic(history_path)
+            topic = pick_next_biblical_topic(history_path, config=config)
         elif args.demo or args.offline:
-            topic = "Davi e o gigante Golias"
+            topic = "Benaia enfrentando um leão dentro de uma cova em um dia de neve (2 Samuel 23:20)"
         else:
             console.print(
                 "[bold yellow]Digite a história bíblica (ou pressione Enter para sortear uma inédita):[/bold yellow]"
             )
-            topic = input("> ").strip() or pick_next_biblical_topic(history_path)
+            topic = input("> ").strip() or pick_next_biblical_topic(history_path, config=config)
 
     console.print(
         Panel.fit(

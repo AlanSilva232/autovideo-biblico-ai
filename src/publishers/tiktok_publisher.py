@@ -294,13 +294,22 @@ def upload_to_tiktok(
                 raise RuntimeError(f"Erro no upload de chunk TikTok ({put_resp.status_code}): {put_resp.text[:200]}")
             offset += len(chunk)
 
+    # Salva sempre a legenda + hashtags em arquivo local (útil no modo inbox, onde a API do TikTok não aceita post_info)
+    clean_caption = (caption or "História Bíblica").strip()[:2200]
+    try:
+        (video_path.parent / "tiktok_legenda.txt").write_text(clean_caption, encoding="utf-8")
+    except Exception:
+        pass
+
     return {
         "ok": True,
         "publish_id": publish_id,
         "mode": mode,
+        "caption": clean_caption,
         "message": (
-            "Enviado para a Caixa de Entrada/Rascunhos do app TikTok (toque na notificação para publicar)."
+            "Enviado para a Caixa de Entrada/Rascunhos do TikTok. (A API 'inbox' do TikTok não aceita legenda; "
+            "use o botão 'Copiar legenda' ou ative TIKTOK_PUBLISH_MODE=direct no .env.)"
             if mode == "inbox"
-            else f"Publicado diretamente no TikTok ({privacy})."
+            else f"Publicado diretamente no TikTok com legenda e hashtags ({privacy})."
         ),
     }

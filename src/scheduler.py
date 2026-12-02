@@ -22,13 +22,15 @@ AGENDA_PATH = OUTPUT_DIR / "agenda.json"
 AUTOPILOT_PATH = OUTPUT_DIR / "piloto_config.json"
 
 VALID_PLATFORMS = ("youtube", "tiktok", "kwai")
+AUTOPILOT_VOICES = ("pt-BR-AntonioNeural", "pt-BR-FranciscaNeural")
 
 DEFAULT_AUTOPILOT: dict[str, Any] = {
     "enabled": False,
     "daily_times": ["12:00", "19:00"],
     "platforms": ["youtube", "tiktok", "kwai"],
     "style": "ilustracao",
-    "voice": "pt-BR-AntonioNeural",
+    "voice": "auto",
+    "voice_locked": False,
     "duration": 72,
     "music": True,
     "lead_minutes": 18,
@@ -98,7 +100,11 @@ def save_autopilot_config(updates: dict[str, Any]) -> dict[str, Any]:
         if "style" in updates and str(updates["style"]).strip():
             cfg["style"] = str(updates["style"]).strip().lower()
         if "voice" in updates and str(updates["voice"]).strip():
-            cfg["voice"] = str(updates["voice"]).strip()
+            v = str(updates["voice"]).strip()
+            cfg["voice"] = v
+            cfg["voice_locked"] = v.lower() != "auto"
+        if "voice_locked" in updates:
+            cfg["voice_locked"] = bool(updates["voice_locked"])
         if "duration" in updates:
             cfg["duration"] = max(35, min(110, int(updates["duration"])))
         if "music" in updates:
@@ -267,6 +273,44 @@ def ensure_autopilot_slots() -> list[dict[str, Any]]:
     return created
 
 
+def _resolve_voice_for_item(
+    item: dict[str, Any],
+    cfg_pilot: dict[str, Any],
+    default_voice: str,
+) -> str:
+    """
+    Para vídeos gerados pelo piloto automático (`source == "autopilot"`), alterna a voz entre
+    `pt-BR-AntonioNeural` e `pt-BR-FranciscaNeural` caso o usuário não tenha travado uma única voz.
+    """
+    configured_voice = str(cfg_pilot.get("voice") or "").strip()
+    voice_locked = bool(cfg_pilot.get("voice_locked", False))
+
+    if item.get("source") != "autopilot":
+        if configured_voice and configured_voice.lower() != "auto":
+            return configured_voice
+        return default_voice
+
+    # Se o usuário travou explicitamente uma voz (ou configurou uma voz customizada específica), respeita
+    if voice_locked and configured_voice and configured_voice.lower() != "auto":
+        return configured_voice
+    if configured_voice and configured_voice.lower() != "auto" and configured_voice != "pt-BR-AntonioNeural":
+        return configured_voice
+
+    # Alterna automaticamente entre Antonio e Francisca combinando dia + posição do horário agendado
+    try:
+        sched_dt = _parse_local_dt(str(item.get("scheduled_at") or ""))
+        hhmm = sched_dt.strftime("%H:%M")
+        daily_times = list(cfg_pilot.get("daily_times") or [])
+        if hhmm in daily_times:
+            slot_idx = daily_times.index(hhmm)
+            parity = (sched_dt.toordinal() + slot_idx) % len(AUTOPILOT_VOICES)
+            return AUTOPILOT_VOICES[parity]
+        return AUTOPILOT_VOICES[(sched_dt.toordinal() + sched_dt.hour) % len(AUTOPILOT_VOICES)]
+    except Exception:
+        autopilot_count = sum(1 for it in list_agenda() if it.get("source") == "autopilot")
+        return AUTOPILOT_VOICES[autopilot_count % len(AUTOPILOT_VOICES)]
+
+
 def _ensure_video_for_item(
     item: dict[str, Any],
     on_log: Callable[[str], None] | None = None,
@@ -281,11 +325,11 @@ def _ensure_video_for_item(
     app_cfg.output_dir = OUTPUT_DIR
     app_cfg.music_dir = ROOT_DIR / "assets" / "music"
     app_cfg.visual_style = cfg_pilot.get("style") or app_cfg.visual_style
-    app_cfg.tts_voice = cfg_pilot.get("voice") or app_cfg.tts_voice
+    app_cfg.tts_voice = _resolve_voice_for_item(item, cfg_pilot, app_cfg.tts_voice)
     app_cfg.target_duration_seconds = int(cfg_pilot.get("duration") or app_cfg.target_duration_seconds)
     app_cfg.music_enabled = bool(cfg_pilot.get("music", True))
 
-    start_msg = f"Gerando vídeo agendado ({item['scheduled_at'].replace('T', ' ')})..."
+    start_msg = f"Gerando vídeo agendado ({item['scheduled_at'].replace('T', ' ')}) com voz {app_cfg.tts_voice}..."
     _update_item(
         item["id"],
         lambda it: it.update({"status": "generating", "progress_pct": 3, "progress_msg": start_msg}),

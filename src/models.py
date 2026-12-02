@@ -21,6 +21,8 @@ class VideoScript:
     hashtags: list[str]
     visual_style: str
     bible_reference: str = ""
+    character_anchor: str = ""
+    narrative_angle: str = ""
     scenes: list[Scene] = field(default_factory=list)
 
 

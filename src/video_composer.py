@@ -2,25 +2,48 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 from moviepy import (
     AudioClip,
     AudioFileClip,
     CompositeAudioClip,
-    CompositeVideoClip,
     VideoClip,
     VideoFileClip,
     concatenate_audioclips,
     concatenate_videoclips,
-    vfx,
 )
 from PIL import Image, ImageDraw, ImageEnhance, ImageOps
+from proglog import ProgressBarLogger
 
 from src.caption_generator import CaptionOverlay, _load_font, build_dynamic_caption_overlays
 from src.config import AppConfig
 from src.models import SceneAsset, SceneAudio
 from src.music_generator import prepare_background_music
+
+
+RenderProgressCallback = Callable[[int, str], None]
+
+
+class _MoviePyRenderLogger(ProgressBarLogger):
+    """Repassa o progresso real de frames do MoviePy/FFmpeg (0..100%) para o painel Web e CLI."""
+
+    def __init__(self, on_render_progress: RenderProgressCallback | None = None) -> None:
+        super().__init__()
+        self._cb = on_render_progress
+        self._last_pct = -1
+
+    def bars_callback(self, bar, attr, value, old_value=None) -> None:
+        if not self._cb or bar != "frame_index" or attr != "index":
+            return
+        total = self.bars[bar].get("total") or 0
+        if total <= 0:
+            return
+        pct = min(100, max(0, int((value / total) * 100)))
+        if pct >= self._last_pct + 4 or pct == 100:
+            self._last_pct = pct
+            self._cb(pct, f"Renderizando vídeo: {pct}% ({value}/{total} frames)")
 
 
 def _make_reference_badge(bible_reference: str, video_width: int) -> tuple[np.ndarray, np.ndarray] | None:
@@ -61,6 +84,42 @@ def _make_reference_badge(bible_reference: str, video_width: int) -> tuple[np.nd
     return fg_premul, inv_alpha
 
 
+def _make_channel_watermark(channel_name: str, channel_handle: str, video_width: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """Cria uma marca d'água discreta e elegante do canal logo abaixo do selo bíblico no topo."""
+    parts = [p.strip() for p in (channel_name, channel_handle) if p and p.strip()]
+    if not parts:
+        return None
+    label = "  •  ".join(parts)
+
+    wm_h = 46
+    img = Image.new("RGBA", (video_width, wm_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    font = _load_font(24)
+
+    bbox = draw.textbbox((0, 0), label, font=font, stroke_width=2)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    tx = (video_width - tw) // 2
+    ty = (wm_h - th) // 2 - bbox[1]
+
+    # Sombra delicada + texto dourado/branco translúcido (discreto, não distrai nem cobre rostos)
+    draw.text((tx + 2, ty + 2), label, font=font, fill=(0, 0, 0, 130))
+    draw.text(
+        (tx, ty),
+        label,
+        font=font,
+        fill=(255, 240, 200, 165),
+        stroke_width=1,
+        stroke_fill=(0, 0, 0, 145),
+    )
+
+    rgba = np.array(img)
+    alpha = rgba[:, :, 3:4].astype(np.float32) / 255.0
+    fg_premul = rgba[:, :, :3].astype(np.float32) * alpha
+    inv_alpha = 1.0 - alpha
+    return fg_premul, inv_alpha
+
+
 def _add_cinematic_vignette(img: Image.Image) -> Image.Image:
     """Adiciona leve contraste cinematográfico e vinheta inferior para destacar as legendas."""
     enhanced = ImageEnhance.Contrast(img).enhance(1.06)
@@ -91,52 +150,47 @@ def _fit_image_cover(image_path: Path, target_w: int, target_h: int) -> Image.Im
     return fitted
 
 
-def _make_cinematic_motion_clip(
+def _make_cinematic_motion_sampler(
     image_path: Path,
     duration: float,
     width: int,
     height: int,
     scene_index: int,
-) -> VideoClip:
+) -> Callable[[float], np.ndarray]:
     """
-    Aplica movimentos de câmera cinematográficos variados por cena (zoom-in, pan lateral,
-    zoom-out, tilt vertical) para que cada cena da história tenha ritmo e dinamismo reais.
+    Cria um amostrador rápido de frames com movimentos variados de câmera (zoom-in, pan,
+    zoom-out, tilt), usando `Image.Resampling.BILINEAR` direto sobre o overscan pré-processado.
     """
-    overscan = 1.24
+    overscan = 1.22
     overscan_w = int(round(width * overscan))
     overscan_h = int(round(height * overscan))
     base_img = _add_cinematic_vignette(_fit_image_cover(image_path, overscan_w, overscan_h))
 
     motion_mode = (scene_index - 1) % 5
+    inv_dur = 1.0 / max(duration, 0.001)
 
-    def make_frame(t: float) -> np.ndarray:
-        p = min(1.0, max(0.0, t / max(duration, 0.001)))
-        # Curva suave ease-in-out
+    def sample(t: float) -> np.ndarray:
+        p = min(1.0, max(0.0, t * inv_dur))
         eased = 0.5 - 0.5 * np.cos(np.pi * p)
 
         if motion_mode == 0:
-            # Zoom-in dramático no centro
-            scale = 1.00 + 0.20 * eased
+            scale = 1.00 + 0.18 * eased
             pan_x, pan_y = 0.5, 0.48
         elif motion_mode == 1:
-            # Pan cinematográfico esquerda -> direita com leve aproximação
-            scale = 1.15 + 0.05 * eased
-            pan_x = 0.15 + 0.70 * eased
+            scale = 1.14 + 0.05 * eased
+            pan_x = 0.16 + 0.68 * eased
             pan_y = 0.48
         elif motion_mode == 2:
-            # Zoom-out revelando o cenário
-            scale = 1.21 - 0.19 * eased
+            scale = 1.19 - 0.17 * eased
             pan_x, pan_y = 0.5, 0.50
         elif motion_mode == 3:
-            # Pan direita -> esquerda com leve subida vertical
-            scale = 1.16 + 0.05 * eased
-            pan_x = 0.85 - 0.70 * eased
-            pan_y = 0.62 - 0.22 * eased
+            scale = 1.15 + 0.05 * eased
+            pan_x = 0.84 - 0.68 * eased
+            pan_y = 0.60 - 0.20 * eased
         else:
-            # Tilt vertical suave de baixo para cima + aproximação
-            scale = 1.08 + 0.14 * eased
+            scale = 1.07 + 0.13 * eased
             pan_x = 0.5
-            pan_y = 0.72 - 0.42 * eased
+            pan_y = 0.70 - 0.40 * eased
 
         crop_w = min(overscan_w, int(round(overscan_w / scale)))
         crop_h = min(overscan_h, int(round(overscan_h / scale)))
@@ -147,18 +201,18 @@ def _make_cinematic_motion_clip(
 
         cropped = base_img.crop((left, top, left + crop_w, top + crop_h))
         resized = cropped.resize((width, height), resample=Image.Resampling.BILINEAR)
-        return np.array(resized)
+        return np.asarray(resized, dtype=np.uint8)
 
-    return VideoClip(make_frame, duration=duration)
+    return sample
 
 
-def _make_video_scene_clip(
+def _make_video_scene_sampler(
     video_path: Path,
     duration: float,
     width: int,
     height: int,
-) -> tuple[VideoClip, list[VideoFileClip]]:
-    """Ajusta um vídeo stock (Pexels) para 9:16 (center-crop) e exatamente a duração da cena."""
+) -> tuple[Callable[[float], np.ndarray], list[VideoFileClip]]:
+    """Ajusta um vídeo stock (Pexels) para 9:16 (center-crop) e retorna amostrador de frames."""
     source = VideoFileClip(str(video_path)).without_audio()
     opened_sources = [source]
 
@@ -186,36 +240,26 @@ def _make_video_scene_clip(
     grad_h = int(height * 0.45)
     alpha_col = np.linspace(0.0, 0.56, grad_h, dtype=np.float32)[:, None, None]
 
-    def apply_vignette(frame: np.ndarray) -> np.ndarray:
-        out = frame.copy()
-        bottom = out[height - grad_h :].astype(np.float32)
-        out[height - grad_h :] = (bottom * (1.0 - alpha_col)).astype(np.uint8)
-        return out
+    def sample(t: float) -> np.ndarray:
+        frame = clip.get_frame(min(max(0.0, t), max(0.0, duration - 0.01))).copy()
+        bottom = frame[height - grad_h :].astype(np.float32)
+        frame[height - grad_h :] = (bottom * (1.0 - alpha_col)).astype(np.uint8)
+        return frame
 
-    clip = clip.image_transform(apply_vignette)
-    return clip, opened_sources
+    return sample, opened_sources
 
 
 def _make_silence(duration: float, fps: int = 44100) -> AudioClip:
     return AudioClip(lambda t: np.zeros((len(t), 2)) if np.ndim(t) else np.zeros(2), duration=duration, fps=fps)
 
 
-def _attach_fast_captions(
-    base_video: VideoClip,
+def _prepare_caption_layers(
     overlays: list[CaptionOverlay],
-    caption_y: int,
-    bible_reference: str = "",
-) -> VideoClip:
-    """Aplica legendas RGBA e selo bíblico discreto diretamente nas faixas de pixels em O(log N)."""
-    badge = _make_reference_badge(bible_reference, base_video.size[0]) if bible_reference else None
-    badge_y = 58
-
-    if not overlays and badge is None:
-        return base_video
-
+) -> tuple[list[float], list[tuple[float, float, np.ndarray, np.ndarray]]]:
+    if not overlays:
+        return [], []
     sorted_overlays = sorted(overlays, key=lambda o: o.start)
     starts = [o.start for o in sorted_overlays]
-
     prepared: list[tuple[float, float, np.ndarray, np.ndarray]] = []
     for ov in sorted_overlays:
         rgba = ov.image_rgba
@@ -223,35 +267,7 @@ def _attach_fast_captions(
         fg_premul = rgba[:, :, :3].astype(np.float32) * alpha
         inv_alpha = 1.0 - alpha
         prepared.append((ov.start, ov.end, fg_premul, inv_alpha))
-
-    def blend_caption(get_frame, t: float) -> np.ndarray:
-        frame = get_frame(t)
-        out: np.ndarray | None = None
-
-        if badge is not None:
-            bfg, binv = badge
-            bh, bw = bfg.shape[:2]
-            out = frame.copy()
-            reg = out[badge_y : badge_y + bh, :bw].astype(np.float32)
-            out[badge_y : badge_y + bh, :bw] = np.clip(reg * binv + bfg, 0, 255).astype(np.uint8)
-
-        idx = bisect_right(starts, t) - 1
-        if idx >= 0:
-            start, end, fg_premul, inv_alpha = prepared[idx]
-            if start <= t <= end:
-                if out is None:
-                    out = frame.copy()
-                cap_h, cap_w = fg_premul.shape[:2]
-                y2 = min(out.shape[0], caption_y + cap_h)
-                h_eff = y2 - caption_y
-                if h_eff > 0:
-                    region = out[caption_y:y2, :cap_w].astype(np.float32)
-                    blended = region * inv_alpha[:h_eff] + fg_premul[:h_eff]
-                    out[caption_y:y2, :cap_w] = np.clip(blended, 0, 255).astype(np.uint8)
-
-        return out if out is not None else frame
-
-    return base_video.transform(blend_caption)
+    return starts, prepared
 
 
 def compose_video(
@@ -261,31 +277,37 @@ def compose_video(
     srt_output_path: Path,
     config: AppConfig,
     bible_reference: str = "",
+    on_render_progress: RenderProgressCallback | None = None,
 ) -> Path:
-    """Monta o vídeo vertical 9:16 com cenas animadas, transições suaves, narração e legendas dinâmicas."""
+    """
+    Monta o vídeo vertical 9:16 em pipeline direto (sem CompositeVideoClip pesado de máscaras):
+    - Transições crossfade rápidas em NumPy apenas nos 0.35s de troca de cena
+    - Selo bíblico e legendas dinâmicas aplicados in-place apenas nas faixas de pixels
+    - Relatório de progresso real frame a frame via ProgressBarLogger
+    """
     if len(scene_assets) != len(scene_audios):
         raise ValueError("Quantidade de visuais e áudios de cena não coincide.")
 
-    scene_video_clips: list[VideoClip] = []
     audio_segments: list[AudioClip] = []
     extra_sources: list[VideoFileClip] = []
     music_sources: list[AudioFileClip] = []
     adjusted_audios: list[SceneAudio] = []
 
     crossfade_s = 0.35
+    fade_in_s = 0.35
+    fade_out_s = 0.90
     pause_s = max(0.0, config.scene_pause_seconds)
+
+    # Cada entrada: (start_t, end_t, sampler_fn)
+    scene_slots: list[tuple[float, float, Callable[[float], np.ndarray]]] = []
 
     try:
         timeline_cursor = 0.0
-        positioned_clips: list[VideoClip] = []
-
         for idx, (asset, sa) in enumerate(zip(scene_assets, scene_audios)):
             is_last = idx == len(scene_assets) - 1
-            # Na cena final (Mensagem Final), segura 1.6s a mais com a trilha encerrando suavemente
             end_hold = 1.6 if (is_last and config.music_enabled) else 0.55
             scene_slot_dur = sa.duration + (end_hold if is_last else pause_s)
-
-            clip_dur = scene_slot_dur + (crossfade_s if not is_last else 0.0)
+            sampler_dur = scene_slot_dur + (crossfade_s if not is_last else 0.0)
 
             audio_clip = AudioFileClip(str(sa.audio_path))
             audio_segments.append(audio_clip)
@@ -304,80 +326,120 @@ def compose_video(
             )
 
             if asset.media_type == "video":
-                vclip, srcs = _make_video_scene_clip(
+                sampler, srcs = _make_video_scene_sampler(
                     asset.media_path,
-                    clip_dur,
+                    sampler_dur,
                     config.video_width,
                     config.video_height,
                 )
                 extra_sources.extend(srcs)
             else:
-                vclip = _make_cinematic_motion_clip(
+                sampler = _make_cinematic_motion_sampler(
                     asset.media_path,
-                    clip_dur,
+                    sampler_dur,
                     config.video_width,
                     config.video_height,
                     asset.scene_index,
                 )
 
-            if idx > 0:
-                vclip = vclip.with_effects([vfx.CrossFadeIn(crossfade_s)])
-            if idx == 0:
-                vclip = vclip.with_effects([vfx.FadeIn(0.35)])
-            if is_last:
-                vclip = vclip.with_effects([vfx.FadeOut(0.95)])
-
-            positioned_clips.append(vclip.with_start(timeline_cursor))
-            scene_video_clips.append(vclip)
+            scene_slots.append((timeline_cursor, timeline_cursor + scene_slot_dur, sampler))
             timeline_cursor += scene_slot_dur
 
-        base_video = CompositeVideoClip(
-            positioned_clips,
-            size=(config.video_width, config.video_height),
-        ).with_duration(timeline_cursor)
-        voice_audio = concatenate_audioclips(audio_segments)
-
-        # Mixa trilha sonora instrumental suave atrás da narração
-        music_clip, music_sources, _ = prepare_background_music(
-            duration=timeline_cursor,
-            work_dir=output_video_path.parent,
-            config=config,
-        )
-        if music_clip is not None:
-            full_audio = CompositeAudioClip([voice_audio, music_clip]).with_duration(timeline_cursor)
-        else:
-            full_audio = voice_audio
+        total_duration = timeline_cursor
+        slot_starts = [s[0] for s in scene_slots]
 
         overlays, _ = build_dynamic_caption_overlays(
             adjusted_audios,
             config=config,
             srt_output_path=srt_output_path,
         )
-
+        cap_starts, cap_prepared = _prepare_caption_layers(overlays)
+        badge = _make_reference_badge(bible_reference, config.video_width) if bible_reference else None
+        watermark = _make_channel_watermark(config.channel_name, config.channel_handle, config.video_width)
+        badge_y = 58
+        watermark_y = 166 if badge is not None else 66
         caption_y = int(config.video_height * 0.66)
-        captioned_video = _attach_fast_captions(
-            base_video,
-            overlays,
-            caption_y,
-            bible_reference=bible_reference,
-        )
-        final_video = captioned_video.with_audio(full_audio)
 
+        def make_master_frame(t: float) -> np.ndarray:
+            s_idx = max(0, min(len(scene_slots) - 1, bisect_right(slot_starts, t) - 1))
+            s_start, _, sampler = scene_slots[s_idx]
+            local_t = max(0.0, t - s_start)
+            frame = sampler(local_t)
+
+            # Crossfade ultrarrápido apenas durante os 0.35s iniciais de cenas 2..N
+            if s_idx > 0 and local_t < crossfade_s:
+                prev_start, _, prev_sampler = scene_slots[s_idx - 1]
+                prev_frame = prev_sampler(max(0.0, t - prev_start))
+                w = np.float32(local_t / crossfade_s)
+                frame = (prev_frame * (1.0 - w) + frame * w).astype(np.uint8)
+            else:
+                frame = frame.copy()
+
+            # Fade-in inicial e fade-out final leves
+            if t < fade_in_s:
+                frame = (frame * np.float32(t / fade_in_s)).astype(np.uint8)
+            elif t > total_duration - fade_out_s:
+                rem = max(0.0, (total_duration - t) / fade_out_s)
+                frame = (frame * np.float32(rem)).astype(np.uint8)
+
+            # Selo bíblico discreto no topo
+            if badge is not None:
+                bfg, binv = badge
+                bh, bw = bfg.shape[:2]
+                reg = frame[badge_y : badge_y + bh, :bw].astype(np.float32)
+                frame[badge_y : badge_y + bh, :bw] = np.clip(reg * binv + bfg, 0, 255).astype(np.uint8)
+
+            # Marca d'água discreta do canal logo abaixo do selo
+            if watermark is not None:
+                wfg, winv = watermark
+                wh, ww = wfg.shape[:2]
+                wreg = frame[watermark_y : watermark_y + wh, :ww].astype(np.float32)
+                frame[watermark_y : watermark_y + wh, :ww] = np.clip(wreg * winv + wfg, 0, 255).astype(np.uint8)
+
+            # Legenda dinâmica sincronizada palavra por palavra
+            if cap_starts:
+                c_idx = bisect_right(cap_starts, t) - 1
+                if c_idx >= 0:
+                    c_start, c_end, fg_premul, inv_alpha = cap_prepared[c_idx]
+                    if c_start <= t <= c_end:
+                        cap_h, cap_w = fg_premul.shape[:2]
+                        y2 = min(frame.shape[0], caption_y + cap_h)
+                        h_eff = y2 - caption_y
+                        if h_eff > 0:
+                            region = frame[caption_y:y2, :cap_w].astype(np.float32)
+                            frame[caption_y:y2, :cap_w] = np.clip(
+                                region * inv_alpha[:h_eff] + fg_premul[:h_eff], 0, 255
+                            ).astype(np.uint8)
+
+            return frame
+
+        voice_audio = concatenate_audioclips(audio_segments)
+        music_clip, music_sources, _ = prepare_background_music(
+            duration=total_duration,
+            work_dir=output_video_path.parent,
+            config=config,
+        )
+        if music_clip is not None:
+            full_audio = CompositeAudioClip([voice_audio, music_clip]).with_duration(total_duration)
+        else:
+            full_audio = voice_audio
+
+        final_video = VideoClip(make_master_frame, duration=total_duration).with_audio(full_audio)
         output_video_path.parent.mkdir(parents=True, exist_ok=True)
+
+        render_logger = _MoviePyRenderLogger(on_render_progress) if on_render_progress else None
         final_video.write_videofile(
             str(output_video_path),
             fps=config.video_fps,
             codec="libx264",
             audio_codec="aac",
             audio_bitrate="192k",
-            preset="veryfast",
+            preset="superfast",
             threads=4,
-            ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"],
-            logger=None,
+            ffmpeg_params=["-crf", "24", "-pix_fmt", "yuv420p", "-movflags", "+faststart"],
+            logger=render_logger,
         )
         final_video.close()
-        captioned_video.close()
-        base_video.close()
         full_audio.close()
         if music_clip is not None:
             try:
@@ -390,11 +452,6 @@ def compose_video(
                 pass
         return output_video_path
     finally:
-        for c in scene_video_clips:
-            try:
-                c.close()
-            except Exception:
-                pass
         for c in extra_sources:
             try:
                 c.close()

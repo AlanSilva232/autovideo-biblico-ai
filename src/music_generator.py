@@ -113,13 +113,31 @@ def _synthesize_ambient_biblical_track(output_wav: Path, duration: float, sample
             left[shift:] += right[:-shift] * decay
             right[shift:] += left[:-shift] * decay
 
-    # Fade-in e fade-out cinematográficos
-    fade_in_n = min(total_samples, int(1.8 * sample_rate))
+    # Fade-in mais rápido do pad para dar espaço ao impacto cinematográfico inicial (0–1.5s)
+    fade_in_n = min(total_samples, int(1.6 * sample_rate))
     fade_out_n = min(total_samples, int(2.8 * sample_rate))
     if fade_in_n > 0:
         ramp_in = np.linspace(0.0, 1.0, fade_in_n, dtype=np.float32)
         left[:fade_in_n] *= ramp_in
         right[:fade_in_n] *= ramp_in
+
+    # Impacto cinematográfico nos primeiros 0.04s–1.65s (sub-bass boom + brilho sutil estilo trailer)
+    boom_start = int(0.04 * sample_rate)
+    boom_len = min(total_samples - boom_start, int(1.65 * sample_rate))
+    if boom_len > 0:
+        bt = np.arange(boom_len, dtype=np.float32) / float(sample_rate)
+        # Varredura grave 92Hz -> 36Hz (sensação de tambor épico/cinema sem agredir a fala)
+        inst_freq = 36.0 + 56.0 * np.exp(-bt * 4.5)
+        phase = 2.0 * np.pi * np.cumsum(inst_freq) / float(sample_rate)
+        boom_env = np.clip(bt / 0.025, 0.0, 1.0) * np.exp(-bt * 2.4)
+        sub_boom = (0.72 * np.sin(phase) + 0.22 * np.sin(phase * 2.0) * np.exp(-bt * 5.0)) * boom_env
+        # Brilho harmônico suave (acorde Ré menor etéreo) acompanhando o impacto
+        shimmer_env = np.clip(bt / 0.06, 0.0, 1.0) * np.exp(-bt * 2.8)
+        shimmer_l = 0.12 * (np.sin(2.0 * np.pi * 587.33 * bt) + np.sin(2.0 * np.pi * 880.0 * bt)) * shimmer_env
+        shimmer_r = 0.12 * (np.sin(2.0 * np.pi * 588.5 * bt + 0.7) + np.sin(2.0 * np.pi * 881.8 * bt)) * shimmer_env
+        left[boom_start : boom_start + boom_len] += sub_boom + shimmer_l
+        right[boom_start : boom_start + boom_len] += sub_boom + shimmer_r
+
     if fade_out_n > 0:
         ramp_out = np.linspace(1.0, 0.0, fade_out_n, dtype=np.float32)
         left[-fade_out_n:] *= ramp_out

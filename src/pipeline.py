@@ -53,7 +53,11 @@ def run_video_pipeline(
     history_path = config.output_dir / "historico.json"
     clean_topic = (topic or "").strip()
     if not clean_topic:
-        clean_topic = "Davi e o gigante Golias" if (demo or offline) else pick_next_biblical_topic(history_path)
+        clean_topic = (
+            "Benaia enfrentando um leão dentro de uma cova em um dia de neve (2 Samuel 23:20)"
+            if (demo or offline)
+            else pick_next_biblical_topic(history_path, config=config)
+        )
 
     style_preset = get_visual_style(config.visual_style)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -77,6 +81,8 @@ def run_video_pipeline(
                 "topic": script.topic,
                 "title": script.title,
                 "bible_reference": script.bible_reference,
+                "character_anchor": script.character_anchor,
+                "narrative_angle": script.narrative_angle,
                 "style": style_preset.key,
                 "description": script.description,
                 "hashtags": script.hashtags,
@@ -136,6 +142,10 @@ def run_video_pipeline(
     final_video_path = project_dir / "video_final.mp4"
     srt_path = project_dir / "legendas.srt"
 
+    def render_progress(render_pct: int, msg: str) -> None:
+        mapped = 78 + int((render_pct / 100.0) * 21)
+        emit(min(99, mapped), f"4/4 {msg}")
+
     compose_video(
         scene_assets=scene_assets,
         scene_audios=scene_audios,
@@ -143,6 +153,7 @@ def run_video_pipeline(
         srt_output_path=srt_path,
         config=config,
         bible_reference=script.bible_reference,
+        on_render_progress=render_progress,
     )
 
     # Registra no histórico para evitar repetição no modo 1-clique
