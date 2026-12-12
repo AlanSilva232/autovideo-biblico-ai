@@ -4,10 +4,16 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
+from src.visual_shots import clamp_shots_per_scene
+
+try:
+    from dotenv import load_dotenv
+except ModuleNotFoundError:  # permite importar/testar a config sem dependências instaladas
+    def load_dotenv(*args, **kwargs):  # type: ignore[no-redef]
+        return False
 
 
-DEFAULT_VISUAL_CASCADE = ["cloudflare", "pollinations", "google", "huggingface"]
+DEFAULT_VISUAL_CASCADE = ["fooocus", "cloudflare", "pollinations", "google", "huggingface"]
 
 
 @dataclass
@@ -23,6 +29,10 @@ class AppConfig:
     visual_provider: str
     visual_provider_order: list[str]
     visual_style: str
+
+    # Fooocus-API (Google Colab T4 grátis ou servidor local)
+    fooocus_api_url: str
+    fooocus_performance: str
 
     # Google AI (Gemini Image / Imagen — usa GEMINI_API_KEY)
     google_image_model: str
@@ -67,6 +77,7 @@ class AppConfig:
     caption_stroke_color: str
     caption_font_size: int
     output_dir: Path
+    visual_shots_per_scene: int = 2
 
     @classmethod
     def from_env(cls, env_path: Path | None = None) -> "AppConfig":
@@ -92,6 +103,9 @@ class AppConfig:
             visual_provider=os.getenv("VISUAL_PROVIDER", "auto").strip().lower(),
             visual_provider_order=parsed_order,
             visual_style=os.getenv("VISUAL_STYLE", "ilustracao").strip().lower(),
+            visual_shots_per_scene=clamp_shots_per_scene(os.getenv("VISUAL_SHOTS_PER_SCENE", "2")),
+            fooocus_api_url=os.getenv("FOOOCUS_API_URL", "").strip().rstrip("/"),
+            fooocus_performance=os.getenv("FOOOCUS_PERFORMANCE", "Speed").strip(),
             google_image_model=os.getenv("GOOGLE_IMAGE_MODEL", "gemini-3.1-flash-image").strip(),
             cloudflare_account_id=os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip(),
             cloudflare_api_token=os.getenv("CLOUDFLARE_API_TOKEN", "").strip(),
@@ -138,6 +152,8 @@ class AppConfig:
         return "pollinations"
 
     def is_visual_provider_configured(self, provider: str) -> bool:
+        if provider == "fooocus":
+            return bool(self.fooocus_api_url)
         if provider == "google":
             return bool(self.gemini_api_key)
         if provider == "cloudflare":

@@ -7,14 +7,15 @@ import re
 import time
 from io import BytesIO
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import quote
 
 import requests
 from PIL import Image, ImageDraw, ImageFilter
 
 from src.config import AppConfig
-from src.models import Scene, SceneAsset
+from src.models import Scene, SceneAsset, VisualShot
+from src.visual_shots import expand_scenes_to_shots
 
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
@@ -58,6 +59,125 @@ def _save_jpeg_bytes(raw_bytes: bytes, output_path: Path, trim_bottom_ratio: flo
             img = img.crop((0, 0, w, keep_h))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(output_path, format="JPEG", quality=95)
+
+
+# =============================================================================
+# 0. FOOOCUS-API (Google Colab GPU T4 grátis — Juggernaut XL + estilos Fooocus)
+# =============================================================================
+FOOOCUS_STYLE_MAP: dict[str, list[str]] = {
+    "ilustracao": ["Fooocus V2", "Fooocus Enhance", "Fooocus Masterpiece", "SAI Fantasy Art"],
+    "realista": ["Fooocus V2", "Fooocus Photograph", "Fooocus Sharp", "SAI Cinematic"],
+    "3d": ["Fooocus V2", "SAI 3D Model", "Fooocus Enhance"],
+    "pintura": ["Fooocus V2", "Artstyle Renaissance", "Fooocus Masterpiece"],
+}
+
+FOOOCUS_NEGATIVE_PROMPT = (
+    "text, watermark, letters, signature, logo, modern clothes, modern buildings, "
+    "deformed face, ugly eyes, extra fingers, mutated hands, blurry, low quality, cropped head"
+)
+
+
+def test_fooocus_connection(base_url: str) -> dict[str, Any]:
+    """Verifica se o servidor Fooocus-API no Colab está online e pronto para gerar."""
+    url = (base_url or "").strip().rstrip("/")
+    if not url or not url.startswith(("http://", "https://")):
+        return {"ok": False, "message": "Informe uma URL válida começando com https:// (ex: https://xxxx.trycloudflare.com)."}
+
+    headers = {"User-Agent": USER_AGENT}
+    for path in ("/ping", "/docs"):
+        try:
+            resp = requests.get(f"{url}{path}", headers=headers, timeout=10)
+            if resp.status_code == 200:
+                return {"ok": True, "url": url, "message": "Fooocus-API online e pronto na GPU!"}
+        except Exception:
+            continue
+    return {
+        "ok": False,
+        "url": url,
+        "message": "Não foi possível conectar ao Fooocus. Verifique se a Célula 2 do Colab está rodando e se o link foi copiado inteiro.",
+    }
+
+
+def _download_fooocus_image(
+    scene: Scene,
+    output_path: Path,
+    config: AppConfig,
+    on_status: StatusCallback | None = None,
+) -> SceneAsset:
+    base_url = (config.fooocus_api_url or "").strip().rstrip("/")
+    if not base_url:
+        raise ProviderExhaustedError("FOOOCUS_API_URL não configurada.")
+
+    style_key = (config.visual_style or "ilustracao").strip().lower()
+    style_selections = FOOOCUS_STYLE_MAP.get(style_key, FOOOCUS_STYLE_MAP["ilustracao"])
+    seed = int(hashlib.md5(f"{scene.index}-{scene.image_prompt}".encode("utf-8")).hexdigest()[:8], 16) % 2_000_000_000
+
+    payload = {
+        "prompt": scene.image_prompt,
+        "negative_prompt": FOOOCUS_NEGATIVE_PROMPT,
+        "style_selections": style_selections,
+        "performance_selection": config.fooocus_performance or "Speed",
+        "aspect_ratios_selection": "768*1344",
+        "image_number": 1,
+        "image_seed": seed,
+        "sharpness": 2.0,
+        "guidance_scale": 4.0,
+        "require_base64": True,
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
+    }
+
+    endpoint = f"{base_url}/v1/generation/text-to-image"
+    last_err: Exception | None = None
+    for attempt in range(1, 3):
+        try:
+            if on_status:
+                on_status(f"Cena {scene.index}: gerando imagem 9:16 no Fooocus Colab ({config.fooocus_performance})...")
+            resp = requests.post(endpoint, headers=headers, json=payload, timeout=240)
+            if resp.status_code in (502, 503, 504, 530):
+                raise ProviderExhaustedError(
+                    f"Túnel Fooocus Colab offline/desconectado (HTTP {resp.status_code})."
+                )
+            resp.raise_for_status()
+            items = resp.json()
+            if not isinstance(items, list) or not items:
+                raise RuntimeError(f"Fooocus retornou resposta inesperada: {resp.text[:160]}")
+
+            first = items[0]
+            b64_data = first.get("base64")
+            if b64_data:
+                if "," in b64_data and b64_data.startswith("data:"):
+                    b64_data = b64_data.split(",", 1)[1]
+                raw_bytes = base64.b64decode(b64_data)
+            elif first.get("url"):
+                img_url = str(first["url"])
+                if img_url.startswith("/"):
+                    img_url = f"{base_url}{img_url}"
+                dl = requests.get(img_url, headers={"User-Agent": USER_AGENT}, timeout=60)
+                dl.raise_for_status()
+                raw_bytes = dl.content
+            else:
+                raise RuntimeError(f"Fooocus não retornou base64 nem url: {first}")
+
+            _save_jpeg_bytes(raw_bytes, output_path)
+            return SceneAsset(
+                scene_index=scene.index,
+                media_path=output_path,
+                media_type="image",
+                provider=f"fooocus ({config.fooocus_performance})",
+            )
+        except ProviderExhaustedError:
+            raise
+        except requests.exceptions.ConnectionError as exc:
+            raise ProviderExhaustedError(f"Não foi possível conectar ao Fooocus Colab: {exc}") from exc
+        except Exception as exc:
+            last_err = exc
+            if attempt < 2:
+                time.sleep(3.0)
+
+    raise RuntimeError(f"Fooocus falhou na cena {scene.index}: {last_err}")
 
 
 # =============================================================================
@@ -424,6 +544,7 @@ def _download_pexels_asset(
     config: AppConfig,
     used_ids: set[int],
     on_status: StatusCallback | None = None,
+    output_path: Path | None = None,
 ) -> SceneAsset:
     if not config.pexels_api_key:
         raise ProviderExhaustedError("PEXELS_API_KEY não configurada.")
@@ -450,7 +571,8 @@ def _download_pexels_asset(
         if not link:
             continue
 
-        video_path = output_dir / f"scene_{scene.index:02d}.mp4"
+        video_path = output_path or (output_dir / f"scene_{scene.index:02d}.mp4")
+        video_path.parent.mkdir(parents=True, exist_ok=True)
         with requests.get(link, headers={"User-Agent": USER_AGENT}, stream=True, timeout=90) as r:
             r.raise_for_status()
             with open(video_path, "wb") as f:
@@ -518,21 +640,110 @@ def _generate_stylized_fallback(
     )
 
 
+class MissingVisualsError(RuntimeError):
+    """Imagens esperadas ainda não existem (ex.: fila do Fooocus incompleta)."""
+
+    def __init__(self, missing: list[VisualShot], visuals_dir: Path):
+        self.missing = missing
+        self.visuals_dir = visuals_dir
+        names = ", ".join(shot.filename for shot in missing)
+        super().__init__(f"Faltam {len(missing)} imagem(ns) em {visuals_dir}: {names}")
+
+
+def is_valid_image_file(path: Path) -> bool:
+    """True apenas para arquivo de imagem legível e não vazio."""
+    try:
+        if not path.is_file() or path.stat().st_size <= 0:
+            return False
+        with Image.open(path) as img:
+            img.verify()
+        with Image.open(path) as img:
+            width, height = img.size
+        return width >= 64 and height >= 64
+    except Exception:
+        return False
+
+
+def expected_visual_path(work_dir: Path, shot: VisualShot, shots_per_scene: int) -> Path:
+    """Caminho estável do shot. Com 1 shot/cena, mantém o nome legado."""
+    visuals_dir = work_dir / "visuals"
+    if shots_per_scene <= 1:
+        return visuals_dir / f"scene_{shot.scene_index:02d}.jpg"
+    return visuals_dir / shot.filename
+
+
+def collect_existing_visuals(
+    scenes: list[Scene],
+    work_dir: Path,
+    config: AppConfig,
+    character_anchor: str = "",
+) -> tuple[list[SceneAsset], list[VisualShot]]:
+    """Retorna (assets_existentes, shots_faltantes) sem chamar nenhuma IA."""
+    shots_per_scene = max(1, int(getattr(config, "visual_shots_per_scene", 2) or 2))
+    shots = expand_scenes_to_shots(scenes, shots_per_scene, character_anchor)
+    assets: list[SceneAsset] = []
+    missing: list[VisualShot] = []
+    for shot in shots:
+        path = expected_visual_path(work_dir, shot, shots_per_scene)
+        # Compatibilidade: projeto antigo com 1 imagem/cena pode suprir o shot 1.
+        legacy = work_dir / "visuals" / f"scene_{shot.scene_index:02d}.jpg"
+        if shots_per_scene > 1 and shot.shot_index == 1 and not is_valid_image_file(path) and is_valid_image_file(legacy):
+            path = legacy
+        if is_valid_image_file(path):
+            assets.append(
+                SceneAsset(
+                    scene_index=shot.scene_index,
+                    media_path=path,
+                    media_type="image",
+                    provider="existing",
+                    shot_index=shot.shot_index,
+                    image_prompt=shot.image_prompt,
+                )
+            )
+        else:
+            missing.append(shot)
+    return assets, missing
+
+
+def _shot_as_scene(shot: VisualShot) -> Scene:
+    return Scene(
+        index=shot.scene_index,
+        narration=shot.narration,
+        image_prompt=shot.image_prompt,
+        stock_query=shot.stock_query,
+    )
+
+
 def generate_visuals(
     scenes: list[Scene],
     work_dir: Path,
     config: AppConfig,
     offline_fallback: bool = False,
     on_status: StatusCallback | None = None,
+    character_anchor: str = "",
+    force: bool = False,
+    only_existing: bool = False,
 ) -> list[SceneAsset]:
     """
-    Gera as imagens/cenas usando cascata inteligente de IAs gratuitas com failover automático:
-    Google AI (Gemini Image / Imagen) -> Cloudflare Workers AI (FLUX) -> Hugging Face (FLUX) -> Pollinations.
-    Quando uma IA atinge o limite/cota, ela é marcada como esgotada e o pipeline muda automaticamente
-    para a próxima IA configurada sem interromper a criação do vídeo.
+    Gera/reaproveita os shots visuais (padrão: 6 cenas x 2 = 12 imagens) usando cascata com failover:
+    Fooocus Colab -> Cloudflare Workers AI -> Pollinations -> Google AI -> Hugging Face.
+
+    - Arquivo válido já existente é reaproveitado (retomada/Fooocus), salvo force=True.
+    - only_existing=True nunca chama IA: levanta MissingVisualsError se faltar imagem.
     """
     visuals_dir = work_dir / "visuals"
     visuals_dir.mkdir(parents=True, exist_ok=True)
+
+    shots_per_scene = max(1, int(getattr(config, "visual_shots_per_scene", 2) or 2))
+    shots = expand_scenes_to_shots(scenes, shots_per_scene, character_anchor)
+
+    if only_existing:
+        assets, missing = collect_existing_visuals(scenes, work_dir, config, character_anchor)
+        if missing:
+            raise MissingVisualsError(missing, visuals_dir)
+        if on_status:
+            on_status(f"Imagens importadas completas: {len(assets)}/{len(shots)} shots reaproveitados.")
+        return assets
 
     cascade = config.resolve_visual_cascade()
     exhausted_providers: set[str] = set()
@@ -540,19 +751,58 @@ def generate_visuals(
     assets: list[SceneAsset] = []
 
     if on_status and not offline_fallback:
-        on_status(f"Cascata visual ativa: {' -> '.join(cascade)}")
+        on_status(f"Cascata visual ativa: {' -> '.join(cascade)} ({len(shots)} shots)")
 
-    for scene in scenes:
-        img_path = visuals_dir / f"scene_{scene.index:02d}.jpg"
+    for shot in shots:
+        scene = _shot_as_scene(shot)
+        img_path = expected_visual_path(work_dir, shot, shots_per_scene)
 
-        if offline_fallback:
+        if not force and is_valid_image_file(img_path):
+            if on_status:
+                on_status(
+                    f"Cena {shot.scene_index} shot {shot.shot_index}: imagem existente reaproveitada ({img_path.name})."
+                )
             assets.append(
-                _generate_stylized_fallback(scene, img_path, config.video_width, config.video_height)
+                SceneAsset(
+                    scene_index=shot.scene_index,
+                    media_path=img_path,
+                    media_type="image",
+                    provider="existing",
+                    shot_index=shot.shot_index,
+                    image_prompt=shot.image_prompt,
+                )
             )
             continue
 
-        # Em modo hybrid, alterna Pexels com a cascata de IA
-        if config.visual_provider == "hybrid" and scene.index % 2 == 0:
+        # Projeto antigo: scene_XX.jpg válido supre o primeiro shot.
+        legacy = visuals_dir / f"scene_{shot.scene_index:02d}.jpg"
+        if (
+            not force
+            and shots_per_scene > 1
+            and shot.shot_index == 1
+            and is_valid_image_file(legacy)
+        ):
+            assets.append(
+                SceneAsset(
+                    scene_index=shot.scene_index,
+                    media_path=legacy,
+                    media_type="image",
+                    provider="existing-legacy",
+                    shot_index=shot.shot_index,
+                    image_prompt=shot.image_prompt,
+                )
+            )
+            continue
+
+        if offline_fallback:
+            asset = _generate_stylized_fallback(scene, img_path, config.video_width, config.video_height)
+            asset.shot_index = shot.shot_index
+            asset.image_prompt = shot.image_prompt
+            assets.append(asset)
+            continue
+
+        # Em modo hybrid, alterna Pexels com a cascata de IA por cena.
+        if config.visual_provider == "hybrid" and shot.scene_index % 2 == 0 and shot.shot_index == 1:
             attempts = [p for p in cascade if p != "pexels"] + ["pexels"]
         else:
             attempts = list(cascade)
@@ -564,6 +814,9 @@ def generate_visuals(
             if provider in exhausted_providers:
                 continue
             try:
+                if provider == "fooocus":
+                    asset = _download_fooocus_image(scene, img_path, config, on_status=on_status)
+                    break
                 if provider == "google":
                     asset = _download_google_ai_image(scene, img_path, config, on_status=on_status)
                     break
@@ -575,7 +828,12 @@ def generate_visuals(
                     break
                 if provider == "pexels":
                     asset = _download_pexels_asset(
-                        scene, visuals_dir, config, used_pexels_ids, on_status=on_status
+                        scene,
+                        visuals_dir,
+                        config,
+                        used_pexels_ids,
+                        on_status=on_status,
+                        output_path=img_path.with_suffix(".mp4"),
                     )
                     break
                 if provider == "pollinations":
@@ -592,15 +850,19 @@ def generate_visuals(
             except Exception as exc:
                 errors.append(f"{provider}: {exc}")
                 if on_status:
-                    on_status(f"⚠ {provider} falhou na cena {scene.index}; tentando próxima IA...")
+                    on_status(
+                        f"⚠ {provider} falhou na cena {shot.scene_index} shot {shot.shot_index}; tentando próxima IA..."
+                    )
                 continue
 
         if asset is None:
             raise RuntimeError(
-                f"Nenhuma IA da cascata conseguiu gerar a imagem da cena {scene.index}. "
-                f"Detalhes: {' | '.join(errors)}"
+                f"Nenhuma IA da cascata conseguiu gerar a imagem da cena {shot.scene_index} "
+                f"shot {shot.shot_index}. Detalhes: {' | '.join(errors)}"
             )
 
+        asset.shot_index = shot.shot_index
+        asset.image_prompt = shot.image_prompt
         assets.append(asset)
 
     return assets

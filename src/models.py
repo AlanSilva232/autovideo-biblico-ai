@@ -42,11 +42,32 @@ class SceneAudio:
 
 
 @dataclass
+class VisualShot:
+    """Um enquadramento visual dentro de uma cena de narração.
+
+    Uma cena continua tendo um único áudio/legenda, mas pode ter vários
+    shots (por padrão 2), totalizando 12 imagens em um roteiro de 6 cenas.
+    """
+
+    scene_index: int
+    shot_index: int
+    image_prompt: str
+    stock_query: str = ""
+    narration: str = ""
+
+    @property
+    def filename(self) -> str:
+        return f"scene_{self.scene_index:02d}_shot_{self.shot_index:02d}.jpg"
+
+
+@dataclass
 class SceneAsset:
     scene_index: int
     media_path: Path
     media_type: Literal["image", "video"]
     provider: str
+    shot_index: int = 1
+    image_prompt: str = ""
 
 
 @dataclass

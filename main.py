@@ -4,6 +4,8 @@ import argparse
 import os
 import subprocess
 import sys
+from datetime import date
+from pathlib import Path
 
 from rich.console import Console
 from rich.panel import Panel
@@ -44,7 +46,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--visual",
-        choices=["auto", "cloudflare", "pollinations", "google", "huggingface", "pexels", "hybrid"],
+        choices=["auto", "fooocus", "cloudflare", "pollinations", "google", "huggingface", "pexels", "hybrid"],
         help="Força a IA principal de imagens (com failover automático para as demais configuradas).",
     )
     parser.add_argument(
@@ -70,6 +72,56 @@ def parse_args() -> argparse.Namespace:
         "--demo",
         action="store_true",
         help="Usa a história pronta em 6 cenas com narração, trilha e imagens reais por IA.",
+    )
+    parser.add_argument(
+        "--visual-shots",
+        type=int,
+        choices=[1, 2, 3, 4],
+        help="Imagens por cena de narração (padrão: VISUAL_SHOTS_PER_SCENE ou 2 = 12 imagens).",
+    )
+    parser.add_argument(
+        "--project-dir",
+        help="Pasta determinística/reutilizável do vídeo (retomada). Sem ela, cria pasta com timestamp.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Refaz roteiro/voz/imagens/render mesmo se já existirem na pasta.",
+    )
+    parser.add_argument(
+        "--existing-images-only",
+        action="store_true",
+        help="Não chama IA de imagem; usa só imagens já importadas (fluxo Fooocus/Colab).",
+    )
+    parser.add_argument(
+        "--batch-week",
+        action="store_true",
+        help="Prepara o lote semanal retomável e exporta a fila de imagens para Fooocus/Colab.",
+    )
+    parser.add_argument("--days", type=int, default=7, help="Dias do lote semanal (padrão: 7).")
+    parser.add_argument(
+        "--times",
+        default="12:00,19:00",
+        help="Horários diários do lote, separados por vírgula (padrão: 12:00,19:00).",
+    )
+    parser.add_argument(
+        "--start-date",
+        help="Primeiro dia do lote em AAAA-MM-DD (padrão: amanhã).",
+    )
+    parser.add_argument(
+        "--platforms",
+        default="youtube,tiktok,kwai",
+        help="Plataformas da agenda do lote (padrão: youtube,tiktok,kwai).",
+    )
+    parser.add_argument(
+        "--generate-missing-visuals",
+        action="store_true",
+        help="No lote, gera imagens faltantes pela cascata atual em vez de esperar o Fooocus.",
+    )
+    parser.add_argument(
+        "--no-schedule",
+        action="store_true",
+        help="No lote, prepara pastas/fila sem associar os slots à agenda.",
     )
     parser.add_argument(
         "--offline",
@@ -103,6 +155,59 @@ def main() -> int:
         config.target_duration_seconds = args.duration
     if args.no_music:
         config.music_enabled = False
+    if args.visual_shots:
+        config.visual_shots_per_scene = args.visual_shots
+
+    if args.batch_week:
+        from src.batch_week import run_batch_week
+
+        try:
+            start = date.fromisoformat(args.start_date) if args.start_date else None
+            platforms = [p.strip() for p in args.platforms.split(",") if p.strip()]
+            batch = run_batch_week(
+                config=config,
+                days=args.days,
+                times=args.times,
+                start_date=start,
+                platforms=platforms,
+                generate_missing_visuals=args.generate_missing_visuals,
+                force=args.force,
+                demo=args.demo,
+                offline=args.offline,
+                schedule=not args.no_schedule,
+                on_progress=lambda msg: console.print(f"[dim]{msg}[/dim]"),
+            )
+        except Exception as exc:
+            console.print(f"[bold red]Erro no lote semanal:[/bold red] {exc}")
+            return 1
+
+        table = Table(title="Lote semanal", show_lines=False)
+        table.add_column("Horário", style="cyan")
+        table.add_column("Status")
+        table.add_column("Imagens", justify="right")
+        table.add_column("Agenda")
+        table.add_column("Título")
+        for item in batch.items:
+            table.add_row(
+                item.scheduled_at.replace("T", " "),
+                item.status,
+                f"{item.images_done}/{item.images_total}",
+                item.agenda_action,
+                item.title or item.error[:60],
+            )
+        console.print(table)
+        console.print(
+            Panel.fit(
+                f"[bold green]Lote preparado:[/bold green] {batch.ready_count} pronto(s), "
+                f"{batch.waiting_count} aguardando imagens, {batch.failed_count} falha(s)\n"
+                f"[white]Fila Fooocus JSON:[/white] [cyan]{batch.queue_json_path}[/cyan]\n"
+                f"[white]Fila Fooocus CSV:[/white] [cyan]{batch.queue_csv_path}[/cyan]\n"
+                f"[white]Manifesto:[/white] [cyan]{batch.manifest_path}[/cyan]\n"
+                "Depois de importar as imagens, rode o mesmo comando de novo para renderizar e agendar.",
+                border_style="green",
+            )
+        )
+        return 0 if batch.failed_count == 0 else 1
 
     style_preset = get_visual_style(config.visual_style)
     active_cascade = config.resolve_visual_cascade()
@@ -122,7 +227,7 @@ def main() -> int:
 
     console.print(
         Panel.fit(
-            f"[bold yellow]AutoVideo Bíblico AI — 6 Cenas + Trilha Sonora[/bold yellow]\n"
+            f"[bold yellow]AutoVideo Bíblico AI — 6 Cenas x {config.visual_shots_per_scene} Imagens + Trilha Sonora[/bold yellow]\n"
             f"[cyan]História:[/cyan] {topic}\n"
             f"[cyan]Estilo visual:[/cyan] {style_preset.key} ({style_preset.label})\n"
             f"[cyan]Duração alvo:[/cyan] ~{config.target_duration_seconds}s | "
@@ -139,6 +244,9 @@ def main() -> int:
             demo=args.demo,
             offline=args.offline,
             on_progress=lambda pct, msg: console.print(f"[dim][{pct:3d}%][/dim] {msg}"),
+            project_dir=Path(args.project_dir) if args.project_dir else None,
+            force=args.force,
+            visual_mode="existing-only" if args.existing_images_only else "cascade",
         )
 
         table = Table(title="Cenas da História Bíblica", show_lines=False)
@@ -146,9 +254,22 @@ def main() -> int:
         table.add_column("Duração", justify="right")
         table.add_column("Visual", style="magenta")
         table.add_column("Narração")
-        for scene, sa, asset in zip(result.script.scenes, result.scene_audios, result.scene_assets):
+        audios_by_scene = {sa.scene_index: sa for sa in result.scene_audios}
+        assets_by_scene: dict[int, list] = {}
+        for asset in result.scene_assets:
+            assets_by_scene.setdefault(asset.scene_index, []).append(asset)
+        for scene in result.script.scenes:
+            sa = audios_by_scene.get(scene.index)
+            providers = ", ".join(
+                f"shot {a.shot_index}:{a.provider}" for a in assets_by_scene.get(scene.index, [])
+            )
             preview = scene.narration if len(scene.narration) <= 68 else scene.narration[:65] + "..."
-            table.add_row(str(scene.index), f"{sa.duration:.1f}s", asset.provider, preview)
+            table.add_row(
+                str(scene.index),
+                f"{sa.duration:.1f}s" if sa else "-",
+                providers,
+                preview,
+            )
         console.print(table)
 
         console.print(

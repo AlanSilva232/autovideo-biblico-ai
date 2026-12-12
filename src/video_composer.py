@@ -21,6 +21,7 @@ from src.caption_generator import CaptionOverlay, _load_font, build_dynamic_capt
 from src.config import AppConfig
 from src.models import SceneAsset, SceneAudio
 from src.music_generator import prepare_background_music
+from src.visual_slots import build_visual_slots
 
 
 RenderProgressCallback = Callable[[int, str], None]
@@ -134,7 +135,7 @@ def _add_cinematic_vignette(img: Image.Image) -> Image.Image:
     overlay[h - grad_h :, :, 3] = alpha_band
 
     base_rgba = enhanced.convert("RGBA")
-    grad_img = Image.fromarray(overlay, mode="RGBA")
+    grad_img = Image.fromarray(overlay)
     return Image.alpha_composite(base_rgba, grad_img).convert("RGB")
 
 
@@ -156,6 +157,7 @@ def _make_cinematic_motion_sampler(
     width: int,
     height: int,
     scene_index: int,
+    shot_index: int = 1,
 ) -> Callable[[float], np.ndarray]:
     """
     Cria um amostrador rápido de frames com movimentos variados de câmera (zoom-in, pan,
@@ -166,7 +168,7 @@ def _make_cinematic_motion_sampler(
     overscan_h = int(round(height * overscan))
     base_img = _add_cinematic_vignette(_fit_image_cover(image_path, overscan_w, overscan_h))
 
-    motion_mode = (scene_index - 1) % 5
+    motion_mode = ((scene_index - 1) * 2 + (shot_index - 1)) % 5
     inv_dur = 1.0 / max(duration, 0.001)
 
     def sample(t: float) -> np.ndarray:
@@ -285,46 +287,47 @@ def compose_video(
     - Selo bíblico e legendas dinâmicas aplicados in-place apenas nas faixas de pixels
     - Relatório de progresso real frame a frame via ProgressBarLogger
     """
-    if len(scene_assets) != len(scene_audios):
-        raise ValueError("Quantidade de visuais e áudios de cena não coincide.")
+    if not scene_audios:
+        raise ValueError("Nenhum áudio de cena informado para compor o vídeo.")
 
     audio_segments: list[AudioClip] = []
     extra_sources: list[VideoFileClip] = []
     music_sources: list[AudioFileClip] = []
-    adjusted_audios: list[SceneAudio] = []
 
     crossfade_s = 0.35
     fade_in_s = 0.35
     fade_out_s = 0.90
     pause_s = max(0.0, config.scene_pause_seconds)
+    end_hold_s = 1.6 if config.music_enabled else 0.55
+
+    # Agrupa por cena e divide cada cena entre seus shots (12 imagens em
+    # 6 cenas por padrão), sem mudar a timeline de voz/legendas.
+    visual_slots, adjusted_audios, total_duration = build_visual_slots(
+        scene_assets,
+        scene_audios,
+        scene_pause_seconds=pause_s,
+        end_hold_seconds=end_hold_s,
+    )
 
     # Cada entrada: (start_t, end_t, sampler_fn)
     scene_slots: list[tuple[float, float, Callable[[float], np.ndarray]]] = []
 
     try:
-        timeline_cursor = 0.0
-        for idx, (asset, sa) in enumerate(zip(scene_assets, scene_audios)):
-            is_last = idx == len(scene_assets) - 1
-            end_hold = 1.6 if (is_last and config.music_enabled) else 0.55
-            scene_slot_dur = sa.duration + (end_hold if is_last else pause_s)
-            sampler_dur = scene_slot_dur + (crossfade_s if not is_last else 0.0)
-
+        # Áudio: um segmento por cena de narração (inalterado).
+        for idx, sa in enumerate(scene_audios):
+            is_last = idx == len(scene_audios) - 1
             audio_clip = AudioFileClip(str(sa.audio_path))
             audio_segments.append(audio_clip)
             if is_last:
-                audio_segments.append(_make_silence(end_hold))
+                audio_segments.append(_make_silence(end_hold_s))
             elif pause_s > 0:
                 audio_segments.append(_make_silence(pause_s))
 
-            adjusted_audios.append(
-                SceneAudio(
-                    scene_index=sa.scene_index,
-                    audio_path=sa.audio_path,
-                    duration=scene_slot_dur,
-                    words=sa.words,
-                )
-            )
-
+        # Visual: um sampler por shot, com crossfade também entre subshots.
+        for slot_pos, slot in enumerate(visual_slots):
+            is_last_slot = slot_pos == len(visual_slots) - 1
+            sampler_dur = slot.duration + (crossfade_s if not is_last_slot else 0.0)
+            asset = slot.asset
             if asset.media_type == "video":
                 sampler, srcs = _make_video_scene_sampler(
                     asset.media_path,
@@ -340,12 +343,11 @@ def compose_video(
                     config.video_width,
                     config.video_height,
                     asset.scene_index,
+                    asset.shot_index,
                 )
+            scene_slots.append((slot.start, slot.end, sampler))
 
-            scene_slots.append((timeline_cursor, timeline_cursor + scene_slot_dur, sampler))
-            timeline_cursor += scene_slot_dur
-
-        total_duration = timeline_cursor
+        timeline_cursor = total_duration
         slot_starts = [s[0] for s in scene_slots]
 
         overlays, _ = build_dynamic_caption_overlays(

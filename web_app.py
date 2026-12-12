@@ -13,6 +13,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from src.batch_generator import (
+    BatchJobState,
+    build_weekly_slots,
+    run_weekly_batch,
+    update_env_fooocus_settings,
+)
 from src.config import AppConfig
 from src.pipeline import run_video_pipeline
 from src.publishers.kwai_packager import KWAI_STUDIO_URL
@@ -40,6 +46,7 @@ from src.scheduler import (
 )
 from src.script_generator import remove_topic_from_history
 from src.styles import VISUAL_STYLES
+from src.visual_generator import test_fooocus_connection
 
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -119,6 +126,7 @@ class JobState:
 
 
 JOB = JobState()
+BATCH_JOB = BatchJobState()
 SCHEDULER = SchedulerEngine(
     on_log=JOB.log_only,
     on_progress=JOB.progress,
@@ -232,6 +240,12 @@ def _run_generation_thread(params: dict[str, Any]) -> None:
         config.target_duration_seconds = max(35, min(110, duration))
 
         config.music_enabled = bool(params.get("music", True))
+        if params.get("visual_shots_per_scene") is not None:
+            from src.visual_shots import clamp_shots_per_scene
+
+            config.visual_shots_per_scene = clamp_shots_per_scene(
+                params.get("visual_shots_per_scene"), default=config.visual_shots_per_scene
+            )
         topic = str(params.get("topic") or "").strip() or None
 
         result = run_video_pipeline(
@@ -363,6 +377,7 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
     <div class="tabs">
       <button class="tab-btn active" onclick="openTab('criar', this)">🎬 Criar Vídeo</button>
+      <button class="tab-btn" onclick="openTab('lote', this)">📦 Lote Semanal (Fooocus)</button>
       <button class="tab-btn" onclick="openTab('agenda', this)">📅 Agenda & Piloto Automático</button>
       <button class="tab-btn" onclick="openTab('contas', this)">🔗 Contas Conectadas</button>
     </div>
@@ -409,6 +424,12 @@ HTML_PAGE = """<!DOCTYPE html>
             </select>
           </div>
         </div>
+
+        <label for="shotsPerScene">Ritmo visual (imagens por vídeo)</label>
+        <select id="shotsPerScene">
+          <option value="2" selected>12 imagens — 2 por cena (Plano aberto + Close cinematográfico)</option>
+          <option value="1">6 imagens — 1 por cena (Geração 2x mais rápida)</option>
+        </select>
 
         <label class="check">
           <input id="music" type="checkbox" checked />
@@ -561,9 +582,107 @@ HTML_PAGE = """<!DOCTYPE html>
       <h2>📖 Passo a passo rápido para ativar YouTube e TikTok</h2>
       <div style="font-size:13px;color:var(--muted);line-height:1.65;">
         <strong>YouTube (3 min, grátis):</strong> Crie um projeto no <a href="https://console.cloud.google.com/" target="_blank" style="color:var(--gold);">Google Cloud Console</a> → ative a <em>YouTube Data API v3</em> → crie credencial <em>ID do cliente OAuth (App para computador)</em> → baixe o JSON e salve como <code>credentials/youtube_client_secret.json</code> → clique em <strong>Conectar YouTube</strong> acima.<br/>
-        <strong>TikTok (3 min, grátis):</strong> Crie um app no <a href="https://developers.tiktok.com/" target="_blank" style="color:var(--gold);">TikTok for Developers</a> → adicione <em>Content Posting API</em> e <em>Login Kit</em> → coloque Redirect URI <code>http://127.0.0.1:8765/oauth/tiktok/callback</code> → cole <code>TIKTOK_CLIENT_KEY</code> e <code>TIKTOK_CLIENT_SECRET</code> no <code>.env</code> → clique em <strong>Conectar TikTok</strong> acima.<br/>
+        <strong>TikTok (3 min, grátis):</strong> Crie um app no <a href="https://developers.tiktok.com/" target="_blank" style="color:var(--gold);">TikTok for Developers</a> → adicione <em>Content Posting API</em> e <em>Login Kit</em> → coloque Redirect URI <code>https://example.com/oauth/tiktok/callback</code> → cole <code>TIKTOK_CLIENT_KEY</code> e <code>TIKTOK_CLIENT_SECRET</code> no <code>.env</code> → clique em <strong>1. Abrir Login TikTok</strong> acima.<br/>
         <em>Guia detalhado salvo em <code>GUIA_CONTAS_YOUTUBE_TIKTOK_KWAI.md</code> na pasta do projeto.</em>
       </div>
+    </div>
+  </div>
+
+  <!-- ABA 4: LOTE SEMANAL (FOOOCUS COLAB) -->
+  <div id="tab-lote" class="tab-pane">
+    <div class="grid-eq" style="margin-bottom:18px;">
+      <div class="card">
+        <h2>🔥 Conexão Fooocus (Google Colab GPU T4)</h2>
+        <div style="font-size:12.5px;color:var(--muted);line-height:1.55;margin-bottom:10px;">
+          Suba o arquivo <code>fooocus_colab_api.ipynb</code> no <a href="https://colab.research.google.com/" target="_blank" style="color:var(--gold);">Google Colab</a> (GPU T4 grátis), execute tudo e cole abaixo o link <code>https://xxxx.trycloudflare.com</code> exibido na Célula 2.
+        </div>
+
+        <label for="fooocusUrl">Link público do Fooocus Colab</label>
+        <input id="fooocusUrl" type="text" placeholder="https://xxxx-xxxx.trycloudflare.com" />
+
+        <label for="fooocusPerf">Qualidade / Velocidade no Fooocus</label>
+        <select id="fooocusPerf">
+          <option value="Speed" selected>Speed (Recomendado — rápido e ótima qualidade)</option>
+          <option value="Quality">Quality (Mais detalhado, ~2x mais tempo)</option>
+          <option value="Extreme Speed">Extreme Speed (Ultra rápido para lotes grandes)</option>
+        </select>
+
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
+          <button class="btn-sec" onclick="saveFooocusConfig()">💾 Salvar Link</button>
+          <button class="btn-sec" onclick="testFooocus()">🔍 Testar Conexão</button>
+        </div>
+        <div id="fooocusStatus" style="margin-top:10px;font-size:12.5px;color:var(--muted);"></div>
+      </div>
+
+      <div class="card">
+        <h2>📦 Gerar Semana Inteira + Agendar Tudo</h2>
+        <div class="row">
+          <div>
+            <label for="batchStartDate">Data de início</label>
+            <input id="batchStartDate" type="date" style="width:100%;background:#100e0c;color:var(--text);border:1px solid #352d25;border-radius:10px;padding:10px 12px;font-size:13.5px;" />
+          </div>
+          <div>
+            <label for="batchDays">Quantos dias?</label>
+            <input id="batchDays" type="number" value="7" min="1" max="14" oninput="updateBatchCountPreview()" />
+          </div>
+        </div>
+
+        <label for="batchTimes">Horários por dia (ex: <code>19:00</code> = 7 vídeos | <code>12:00, 19:00</code> = 14 vídeos)</label>
+        <input id="batchTimes" type="text" value="19:00" placeholder="19:00 ou 12:00, 19:00" oninput="updateBatchCountPreview()" />
+
+        <div class="row">
+          <div>
+            <label for="batchStyle">Estilo visual</label>
+            <select id="batchStyle">
+              <option value="ilustracao" selected>Ilustração Bíblica (Dourado)</option>
+              <option value="realista">Cinema Realista</option>
+              <option value="3d">3D Pixar / Disney</option>
+              <option value="pintura">Pintura Épica</option>
+              <option value="alternar">✨ Alternar entre os 4 estilos</option>
+            </select>
+          </div>
+          <div>
+            <label for="batchDuration">Duração alvo</label>
+            <select id="batchDuration">
+              <option value="72" selected>Ideal (~65–80s — monetização)</option>
+              <option value="65">Médio (~62–72s)</option>
+              <option value="85">Longo (~80–95s)</option>
+            </select>
+          </div>
+        </div>
+
+        <label for="batchShots">Imagens por vídeo (retomável se o Colab cair)</label>
+        <select id="batchShots" onchange="updateBatchCountPreview()">
+          <option value="2" selected>12 imagens — 2 por cena (Plano aberto + Close — maior retenção)</option>
+          <option value="1">6 imagens — 1 por cena (Geração 2x mais rápida no Colab)</option>
+        </select>
+
+        <label>Agendar para:</label>
+        <div>
+          <label class="check"><input id="batchYt" type="checkbox" checked /> YouTube Shorts</label>
+          <label class="check"><input id="batchTt" type="checkbox" checked /> TikTok</label>
+          <label class="check"><input id="batchKw" type="checkbox" checked /> Kwai</label>
+        </div>
+        <div>
+          <label class="check"><input id="batchMusic" type="checkbox" checked /> Trilha sonora instrumental</label>
+          <label class="check"><input id="batchYtNative" type="checkbox" checked /> Já subir agendado no YouTube (publishAt)</label>
+        </div>
+
+        <div id="batchPreviewCount" style="margin-top:10px;font-size:12.5px;color:var(--gold);font-weight:600;"></div>
+
+        <div style="display:flex;gap:8px;margin-top:12px;">
+          <button id="batchStartBtn" class="cta" style="margin-top:0;flex:1;" onclick="startWeeklyBatch()">📦 GERAR SEMANA INTEIRA + AGENDAR</button>
+          <button id="batchCancelBtn" class="btn-sec btn-danger" style="display:none;" onclick="cancelWeeklyBatch()">🛑 Cancelar</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>📊 Progresso do Lote Semanal</h2>
+      <div class="status" id="batchStatus">Pronto para gerar um lote semanal de vídeos.</div>
+      <div class="bar-bg"><div class="bar-fill" id="batchBar"></div></div>
+      <div class="logs" id="batchLogs" style="height:175px;">Cole o link do Fooocus acima, escolha os dias/horários e clique em Gerar Semana Inteira...</div>
+      <div id="batchDoneList" style="margin-top:12px;"></div>
     </div>
   </div>
 </div>
@@ -579,6 +698,7 @@ HTML_PAGE = """<!DOCTYPE html>
     document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
     document.getElementById("tab-" + name).classList.add("active");
     if (btn) btn.classList.add("active");
+    if (name === "lote") { loadFooocusConfig(); pollBatchStatus(); }
     if (name === "agenda") { loadAutopilot(); loadAgenda(); }
     if (name === "contas") { loadAccounts(); }
   }
@@ -707,6 +827,7 @@ HTML_PAGE = """<!DOCTYPE html>
         style: selectedStyle,
         voice: document.getElementById("voice").value,
         duration: parseInt(document.getElementById("duration").value, 10),
+        visual_shots_per_scene: parseInt(document.getElementById("shotsPerScene").value, 10) || 2,
         music: document.getElementById("music").checked
       })
     });
@@ -933,13 +1054,143 @@ HTML_PAGE = """<!DOCTYPE html>
     loadAccounts();
   }
 
-  // Inicialização + atualização contínua (detecta automaticamente quando o Piloto Automático começa a gerar!)
+  // --- FOOOCUS COLAB & LOTE SEMANAL ---
+  async function loadFooocusConfig() {
+    const data = await (await fetch("/api/fooocus")).json();
+    document.getElementById("fooocusUrl").value = data.fooocus_api_url || "";
+    document.getElementById("fooocusPerf").value = data.fooocus_performance || "Speed";
+    updateBatchCountPreview();
+  }
+
+  async function saveFooocusConfig() {
+    const url = document.getElementById("fooocusUrl").value.trim();
+    const perf = document.getElementById("fooocusPerf").value;
+    const res = await fetch("/api/fooocus/save", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({url, performance: perf})
+    });
+    const data = await res.json();
+    const el = document.getElementById("fooocusStatus");
+    if (res.ok) {
+      el.innerHTML = `<span class="badge b-ok">Salvo!</span> ${data.fooocus_api_url ? "Fooocus será usado como 1ª opção da cascata." : "Link removido (usando cascata padrão)."}`;
+    } else {
+      el.innerHTML = `<span class="badge b-err">${data.error || "Erro ao salvar"}</span>`;
+    }
+  }
+
+  async function testFooocus() {
+    const url = document.getElementById("fooocusUrl").value.trim();
+    const el = document.getElementById("fooocusStatus");
+    el.innerHTML = `<span class="badge b-warn">Testando conexão com o Colab...</span>`;
+    const res = await fetch("/api/fooocus/test", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({url})
+    });
+    const data = await res.json();
+    el.innerHTML = data.ok
+      ? `<span class="badge b-ok">Online ✅</span> ${data.message}`
+      : `<span class="badge b-err">Offline</span> ${data.message}`;
+  }
+
+  function updateBatchCountPreview() {
+    const days = Math.max(1, Math.min(14, parseInt(document.getElementById("batchDays").value, 10) || 7));
+    const times = (document.getElementById("batchTimes").value || "").split(",").map(s => s.trim()).filter(Boolean);
+    const shots = parseInt(document.getElementById("batchShots").value, 10) || 2;
+    const total = days * Math.max(1, times.length);
+    const totalImgs = total * 6 * shots;
+    document.getElementById("batchPreviewCount").textContent =
+      `Resumo: até ${total} vídeo(s) inédito(s) (${totalImgs} imagens no total) com retomada automática caso o Colab/PC caia.`;
+  }
+
+  async function startWeeklyBatch() {
+    const platforms = [];
+    if (document.getElementById("batchYt").checked) platforms.push("youtube");
+    if (document.getElementById("batchTt").checked) platforms.push("tiktok");
+    if (document.getElementById("batchKw").checked) platforms.push("kwai");
+    if (!platforms.length) { alert("Selecione pelo menos uma plataforma."); return; }
+
+    const fooocusUrl = document.getElementById("fooocusUrl").value.trim();
+    const fooocusPerf = document.getElementById("fooocusPerf").value;
+    if (fooocusUrl) {
+      await fetch("/api/fooocus/save", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({url: fooocusUrl, performance: fooocusPerf})
+      });
+    }
+
+    const payload = {
+      start_date: document.getElementById("batchStartDate").value,
+      days: parseInt(document.getElementById("batchDays").value, 10) || 7,
+      daily_times: document.getElementById("batchTimes").value,
+      style: document.getElementById("batchStyle").value,
+      duration: parseInt(document.getElementById("batchDuration").value, 10) || 72,
+      visual_shots_per_scene: parseInt(document.getElementById("batchShots").value, 10) || 2,
+      music: document.getElementById("batchMusic").checked,
+      schedule_youtube_now: document.getElementById("batchYtNative").checked,
+      platforms,
+      fooocus_url: fooocusUrl,
+      fooocus_performance: fooocusPerf
+    };
+
+    const res = await fetch("/api/batch/start", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || "Não foi possível iniciar o lote."); return; }
+    pollBatchStatus();
+  }
+
+  async function cancelWeeklyBatch() {
+    if (!confirm("Cancelar o lote após terminar o vídeo em andamento?")) return;
+    await fetch("/api/batch/cancel", {method: "POST"});
+    pollBatchStatus();
+  }
+
+  let wasBatchRunning = false;
+  async function pollBatchStatus() {
+    const st = await (await fetch("/api/batch/status")).json();
+    document.getElementById("batchBar").style.width = (st.overall_pct || 0) + "%";
+    document.getElementById("batchStatus").textContent = st.status_text || "";
+    const logEl = document.getElementById("batchLogs");
+    const txt = (st.logs || []).join("\\n");
+    if (txt && logEl.textContent !== txt) {
+      logEl.textContent = txt;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    document.getElementById("batchStartBtn").disabled = !!st.running;
+    document.getElementById("batchCancelBtn").style.display = st.running ? "inline-block" : "none";
+
+    const doneBox = document.getElementById("batchDoneList");
+    const done = st.completed || [];
+    const failed = st.failed || [];
+    if (done.length || failed.length) {
+      doneBox.innerHTML =
+        done.map(d => `<div class="list-item"><div><strong>✅ ${d.title}</strong> (${d.bible_reference || d.style}) · ${d.duration}s · ${d.voice}</div><div><span class="badge b-ok">🕒 ${d.scheduled_at.replace("T", " ")}</span>${d.youtube_scheduled ? '<span class="badge b-ok">YouTube agendado</span>' : ''}</div></div>`).join("") +
+        failed.map(f => `<div class="list-item"><div><strong>❌ Vídeo #${f.index} (${f.scheduled_at.replace("T", " ")})</strong></div><div style="font-size:12px;color:var(--err);">${f.error}</div></div>`).join("");
+    }
+    if (wasBatchRunning && !st.running) {
+      loadVideos();
+      loadAgenda();
+    }
+    wasBatchRunning = !!st.running;
+  }
+
+  // Inicialização + atualização contínua (detecta automaticamente Piloto Automático e Lote Semanal!)
   const defDt = new Date(Date.now() + 60 * 60000);
   document.getElementById("schedDate").value = new Date(defDt.getTime() - defDt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const tomorrow = new Date(Date.now() + 24 * 3600000);
+  document.getElementById("batchStartDate").value = new Date(tomorrow.getTime() - tomorrow.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   loadVideos();
+  loadFooocusConfig();
   pollStatus();
+  pollBatchStatus();
   loadAccounts();
-  setInterval(pollStatus, 2000);
+  setInterval(() => { pollStatus(); pollBatchStatus(); }, 2500);
 </script>
 </body>
 </html>
@@ -1072,6 +1323,20 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(get_autopilot_config())
             return
 
+        if path == "/api/fooocus":
+            cfg = AppConfig.from_env(ROOT_DIR / ".env")
+            self._send_json(
+                {
+                    "fooocus_api_url": cfg.fooocus_api_url,
+                    "fooocus_performance": cfg.fooocus_performance,
+                }
+            )
+            return
+
+        if path == "/api/batch/status":
+            self._send_json(BATCH_JOB.snapshot())
+            return
+
         if path.startswith("/output/"):
             rel = urllib.parse.unquote(path[len("/output/") :])
             candidate = (OUTPUT_DIR / rel).resolve()
@@ -1181,6 +1446,54 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/accounts/tiktok/disconnect":
             disconnect_tiktok()
+            self._send_json({"ok": True})
+            return
+
+        if self.path == "/api/fooocus/save":
+            try:
+                saved = update_env_fooocus_settings(
+                    ROOT_DIR / ".env",
+                    str(payload.get("url") or ""),
+                    str(payload.get("performance") or "Speed"),
+                )
+                self._send_json(saved)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/fooocus/test":
+            res = test_fooocus_connection(str(payload.get("url") or ""))
+            self._send_json(res)
+            return
+
+        if self.path == "/api/batch/start":
+            try:
+                slots = build_weekly_slots(
+                    start_date_str=payload.get("start_date"),
+                    days=int(payload.get("days") or 7),
+                    daily_times=payload.get("daily_times") or ["19:00"],
+                )
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+                return
+            if not BATCH_JOB.start(len(slots)):
+                self._send_json({"error": "Já existe um lote semanal em andamento."}, status=409)
+                return
+            threading.Thread(
+                target=run_weekly_batch,
+                kwargs={
+                    "params": payload,
+                    "batch_state": BATCH_JOB,
+                    "on_external_progress": JOB.progress,
+                    "on_external_running": JOB.set_external_running,
+                },
+                daemon=True,
+            ).start()
+            self._send_json({"ok": True, "total_videos": len(slots)})
+            return
+
+        if self.path == "/api/batch/cancel":
+            BATCH_JOB.request_cancel()
             self._send_json({"ok": True})
             return
 

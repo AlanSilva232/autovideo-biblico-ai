@@ -10,10 +10,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from src.config import AppConfig
-from src.pipeline import run_video_pipeline
-from src.publishers.kwai_packager import prepare_kwai_package
-from src.publishers.tiktok_publisher import upload_to_tiktok
-from src.publishers.youtube_publisher import get_youtube_status, upload_to_youtube
+
+# Imports pesados (pipeline/publicadores) são preguiçosos dentro das funções:
+# assim a agenda pode ser lida/testada sem MoviePy/Google instalados e sem rede.
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -209,6 +208,90 @@ def add_schedule_item(
     return item
 
 
+def upsert_batch_schedule_item(
+    scheduled_at: str,
+    platforms: list[str],
+    folder: str,
+    slot_key: str,
+    topic: str | None = None,
+    title: str | None = None,
+    description: str = "",
+    hashtags: list[str] | None = None,
+    bible_reference: str = "",
+    source: str = "batch_week",
+    agenda_path: Path | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Cria/atualiza item do lote semanal sem duplicar slot_key.
+
+    Diferente de add_schedule_item, não exige video_final.mp4 ainda: a pasta
+    pré-gerada fica associada ao slot para o scheduler não gerar outro vídeo
+    na hora de postar. Retorna (item, ação) com ação em
+    {'created', 'updated', 'kept_published', 'kept_existing_folder'}.
+    """
+    dt = _parse_local_dt(scheduled_at)
+    iso_local = dt.strftime("%Y-%m-%dT%H:%M")
+    clean_plats = [p for p in platforms if p in VALID_PLATFORMS]
+    if not clean_plats:
+        raise ValueError("Selecione pelo menos uma plataforma (youtube, tiktok ou kwai).")
+    path = agenda_path or AGENDA_PATH
+
+    with _STATE_LOCK:
+        items = _load_json(path, [])
+        if not isinstance(items, list):
+            items = []
+        existing = next((x for x in items if x.get("slot_key") == slot_key), None)
+        if existing is not None:
+            if existing.get("status") in ("published", "publishing", "partial"):
+                return dict(existing), "kept_published"
+            existing_folder = str(existing.get("folder") or "")
+            if existing_folder and existing_folder != folder:
+                # Já há outro vídeo associado a este horário: não troca para
+                # não postar duplicado nem perder o item anterior.
+                return dict(existing), "kept_existing_folder"
+            existing.update(
+                {
+                    "source": source,
+                    "scheduled_at": iso_local,
+                    "platforms": clean_plats,
+                    "folder": folder,
+                    "topic": topic or existing.get("topic"),
+                    "title": title or existing.get("title") or topic or "História bíblica",
+                    "description": description or existing.get("description") or "",
+                    "hashtags": hashtags or existing.get("hashtags") or ["#historiasbiblicas", "#biblia", "#fe", "#shorts"],
+                    "bible_reference": bible_reference or existing.get("bible_reference") or "",
+                    "status": "scheduled",
+                }
+            )
+            if agenda_path is None:
+                _write_agenda(items)
+            else:
+                _save_json(path, items)
+            return dict(existing), "updated"
+
+        item: dict[str, Any] = {
+            "id": uuid.uuid4().hex[:10],
+            "source": source,
+            "slot_key": slot_key,
+            "scheduled_at": iso_local,
+            "platforms": clean_plats,
+            "folder": folder,
+            "topic": topic,
+            "title": title or topic or "História bíblica",
+            "description": description,
+            "hashtags": hashtags or ["#historiasbiblicas", "#biblia", "#fe", "#shorts"],
+            "bible_reference": bible_reference,
+            "status": "scheduled",
+            "results": {},
+            "created_at": _local_now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        items.append(item)
+        if agenda_path is None:
+            _write_agenda(items)
+        else:
+            _save_json(path, items)
+        return dict(item), "created"
+
+
 def delete_schedule_item(item_id: str) -> bool:
     with _STATE_LOCK:
         items = _load_json(AGENDA_PATH, [])
@@ -349,6 +432,8 @@ def _ensure_video_for_item(
         elif on_log:
             on_log(f"[Agenda {pct}%] {msg}")
 
+    from src.pipeline import run_video_pipeline
+
     result = run_video_pipeline(
         topic=item.get("topic") or None,
         config=app_cfg,
@@ -412,6 +497,10 @@ def publish_schedule_item(
         )
         if on_progress:
             on_progress(92, f"[Agenda] Enviando '{item.get('title')}' para as plataformas...")
+
+        from src.publishers.kwai_packager import prepare_kwai_package
+        from src.publishers.tiktok_publisher import upload_to_tiktok
+        from src.publishers.youtube_publisher import upload_to_youtube
 
         results: dict[str, Any] = dict(item.get("results") or {})
         platforms = list(item.get("platforms") or [])
@@ -580,12 +669,29 @@ class SchedulerEngine:
                 if not item.get("folder"):
                     continue
 
+                # Lote semanal: pasta associada, mas imagens/render ainda não
+                # terminaram. Não gera outro vídeo nem tenta publicar.
+                if item.get("source") == "batch_week":
+                    batch_video = OUTPUT_DIR / str(item["folder"]) / "video_final.mp4"
+                    if not batch_video.is_file() or batch_video.stat().st_size <= 0:
+                        _update_item(
+                            item["id"],
+                            lambda it: it.update(
+                                {
+                                    "progress_msg": "Lote semanal: aguardando imagens/render (rode --batch-week novamente)."
+                                }
+                            ),
+                        )
+                        continue
+
                 results = item.get("results") or {}
                 plats = item.get("platforms") or []
 
                 # 2. Se YouTube está conectado e na fila, já agenda nativamente no YouTube via publishAt!
                 yt_pending = "youtube" in plats and "youtube" not in results
                 if yt_pending and sched_dt > now + timedelta(minutes=3):
+                    from src.publishers.youtube_publisher import get_youtube_status
+
                     if get_youtube_status().get("connected"):
                         publish_schedule_item(
                             item["id"],

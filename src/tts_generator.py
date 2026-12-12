@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import inspect
 import math
 import re
@@ -8,8 +9,10 @@ import struct
 import wave
 from pathlib import Path
 
-import edge_tts
-from moviepy import AudioFileClip
+try:
+    import edge_tts
+except ModuleNotFoundError:  # importável para testes/checkpoint sem dependências
+    edge_tts = None  # type: ignore[assignment]
 
 from src.config import AppConfig
 from src.models import Scene, SceneAudio, WordTiming
@@ -43,8 +46,58 @@ def _estimate_word_timings(text: str, total_duration: float) -> list[WordTiming]
 
 
 def _measure_audio_duration(audio_path: Path) -> float:
+    from moviepy import AudioFileClip
+
     with AudioFileClip(str(audio_path)) as clip:
         return float(clip.duration or 0.0)
+
+
+def _timings_path(audio_dir: Path, scene_index: int) -> Path:
+    return audio_dir / f"scene_{scene_index:02d}.json"
+
+
+def _persist_scene_audio(audio_dir: Path, scene_audio: SceneAudio) -> None:
+    """Persiste duração + timings para retomada sem regenerar a voz."""
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "scene_index": scene_audio.scene_index,
+        "audio_file": scene_audio.audio_path.name,
+        "duration": scene_audio.duration,
+        "words": [
+            {"word": w.word, "start": w.start, "end": w.end} for w in scene_audio.words
+        ],
+    }
+    _timings_path(audio_dir, scene_audio.scene_index).write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def load_existing_scene_audio(audio_dir: Path, scene_index: int) -> SceneAudio | None:
+    """Carrega áudio+timings já gerados; None se faltar ou estiver inválido."""
+    timings = _timings_path(audio_dir, scene_index)
+    if not timings.is_file():
+        return None
+    try:
+        data = json.loads(timings.read_text(encoding="utf-8"))
+        audio_path = audio_dir / str(data.get("audio_file") or f"scene_{scene_index:02d}.mp3")
+        if not audio_path.is_file() or audio_path.stat().st_size <= 0:
+            return None
+        duration = float(data.get("duration") or 0.0)
+        if duration <= 0:
+            return None
+        words = [
+            WordTiming(word=str(w["word"]), start=float(w["start"]), end=float(w["end"]))
+            for w in (data.get("words") or [])
+            if isinstance(w, dict) and w.get("word")
+        ]
+        return SceneAudio(
+            scene_index=scene_index,
+            audio_path=audio_path,
+            duration=duration,
+            words=words,
+        )
+    except Exception:
+        return None
 
 
 async def _synthesize_scene_edge_tts(
@@ -52,6 +105,8 @@ async def _synthesize_scene_edge_tts(
     output_path: Path,
     config: AppConfig,
 ) -> SceneAudio:
+    if edge_tts is None:
+        raise RuntimeError("edge-tts não instalado; instale requirements.txt para gerar narração.")
     kwargs: dict[str, str] = {
         "voice": config.tts_voice,
         "rate": config.tts_rate,
@@ -129,25 +184,41 @@ def _generate_offline_fallback_audio(scene: Scene, output_path: Path) -> SceneAu
     )
 
 
+
 def generate_narration(
     scenes: list[Scene],
     work_dir: Path,
     config: AppConfig,
     offline_fallback: bool = False,
+    force: bool = False,
 ) -> list[SceneAudio]:
-    """Gera a narração de cada cena separadamente para sincronia exata entre áudio, cena e legenda."""
+    """Gera a narração de cada cena, reaproveitando áudio+timings existentes.
+
+    Retomada: se ``audio/scene_XX.mp3`` (ou .wav offline) e o sidecar
+    ``audio/scene_XX.json`` já existirem, a cena não é regenerada.
+    Use force=True para refazer todas.
+    """
     audio_dir = work_dir / "audio"
     audio_dir.mkdir(parents=True, exist_ok=True)
 
-    if offline_fallback:
-        return [
-            _generate_offline_fallback_audio(scene, audio_dir / f"scene_{scene.index:02d}.mp3")
-            for scene in scenes
-        ]
+    results_by_index: dict[int, SceneAudio] = {}
+    pending: list[Scene] = []
+    for scene in scenes:
+        existing = None if force else load_existing_scene_audio(audio_dir, scene.index)
+        if existing is not None:
+            results_by_index[scene.index] = existing
+        else:
+            pending.append(scene)
 
-    async def _run_all() -> list[SceneAudio]:
-        results: list[SceneAudio] = []
-        for scene in scenes:
+    if offline_fallback:
+        for scene in pending:
+            audio = _generate_offline_fallback_audio(scene, audio_dir / f"scene_{scene.index:02d}.mp3")
+            _persist_scene_audio(audio_dir, audio)
+            results_by_index[scene.index] = audio
+        return [results_by_index[scene.index] for scene in scenes]
+
+    async def _run_pending() -> None:
+        for scene in pending:
             out_path = audio_dir / f"scene_{scene.index:02d}.mp3"
             try:
                 scene_audio = await _synthesize_scene_edge_tts(scene, out_path, config)
@@ -155,7 +226,9 @@ def generate_narration(
                 raise RuntimeError(
                     f"Erro ao gerar áudio da cena {scene.index} via Edge-TTS: {exc}"
                 ) from exc
-            results.append(scene_audio)
-        return results
+            _persist_scene_audio(audio_dir, scene_audio)
+            results_by_index[scene.index] = scene_audio
 
-    return asyncio.run(_run_all())
+    if pending:
+        asyncio.run(_run_pending())
+    return [results_by_index[scene.index] for scene in scenes]

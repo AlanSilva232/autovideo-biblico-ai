@@ -306,6 +306,7 @@ FORMATO JSON EXATO:
 def pick_next_biblical_topic(
     history_path: Path | None = None,
     config: AppConfig | None = None,
+    excluded_topics: list[str] | None = None,
 ) -> str:
     """
     Escolhe uma história bíblica inédita verificando TANTO `topic` QUANTO `bible_reference` no `historico.json`.
@@ -315,6 +316,19 @@ def pick_next_biblical_topic(
     used_topics: set[str] = set()
     used_refs: set[str] = set()
     recent_exclusions: list[str] = []
+
+    # Temas já reservados nesta execução (ex.: lote semanal ainda não renderizado).
+    for excluded in excluded_topics or []:
+        raw = str(excluded or "").strip()
+        if not raw:
+            continue
+        used_topics.add(_normalize_text(raw))
+        used_topics.add(_normalize_text(_strip_reference_from_topic(raw)))
+        ref = _extract_reference_from_topic(raw)
+        if ref:
+            used_refs.add(_normalize_reference(ref))
+        if raw not in recent_exclusions:
+            recent_exclusions.append(raw)
 
     if history_path and history_path.exists():
         try:
