@@ -191,7 +191,7 @@ def _generate_fresh_topic_with_gemini(
     excluded_entries: list[str],
     config: AppConfig,
 ) -> str | None:
-    """Quando todos os temas base já foram usados, pede ao Gemini um tema bíblico inédito."""
+    """Quando os temas base já foram usados (ou em nicho livre), pede ao Gemini um tema inédito para o nicho ativo."""
     if not config.gemini_api_key:
         return None
 
@@ -199,15 +199,29 @@ def _generate_fresh_topic_with_gemini(
     from google.genai import types
 
     client = genai.Client(api_key=config.gemini_api_key)
-    exclusion_block = "\n".join(f"- {item}" for item in excluded_entries[:40])
-    prompt = (
-        "Sugira UMA única história ou passagem bíblica real, marcante e cinematográfica (de preferência menos óbvia, "
-        "do Antigo ou Novo Testamento) para um vídeo curto de alto impacto em Português do Brasil.\n\n"
-        "NÃO repita nenhum dos temas ou referências bíblicas abaixo:\n"
-        f"{exclusion_block}\n\n"
-        "Retorne APENAS uma linha no formato exato: Titulo curto da historia (Livro Capitulo:Versiculos)\n"
-        "Exemplo: O profeta Eliseu purificando as águas amargas de Jericó (2 Reis 2:19-22)"
-    )
+    exclusion_block = "\n".join(f"- {item}" for item in excluded_entries[:40]) or "- (nenhum ainda)"
+    niche_key = (getattr(config, "niche_key", "biblico") or "biblico").strip().lower()
+    niche_desc = (getattr(config, "niche_description", "") or "").strip()
+
+    if niche_key == "biblico":
+        prompt = (
+            "Sugira UMA única história ou passagem bíblica real, marcante e cinematográfica (de preferência menos óbvia, "
+            "do Antigo ou Novo Testamento) para um vídeo curto de alto impacto em Português do Brasil.\n\n"
+            "NÃO repita nenhum dos temas ou referências bíblicas abaixo:\n"
+            f"{exclusion_block}\n\n"
+            "Retorne APENAS uma linha no formato exato: Titulo curto da historia (Livro Capitulo:Versiculos)\n"
+            "Exemplo: O profeta Eliseu purificando as águas amargas de Jericó (2 Reis 2:19-22)"
+        )
+    else:
+        prompt = (
+            f"Você está criando ideias virais para um canal de vídeos curtos verticais (Shorts/TikTok/Reels) em Português do Brasil.\n"
+            f"NICHO DO CANAL ({niche_key}): {niche_desc or niche_key}\n\n"
+            "Sugira UM único tema ou premissa de história altamente envolvente, original e visualmente cinematográfica "
+            "para esse nicho (1 frase curta e direta, sem aspas, sem numeração).\n\n"
+            "NÃO repita nenhum dos temas abaixo:\n"
+            f"{exclusion_block}\n\n"
+            "Retorne APENAS uma linha com o tema escolhido."
+        )
 
     model_candidates: list[str] = [config.gemini_model]
     for fb in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"):
@@ -239,16 +253,109 @@ def _build_system_prompt(
     cta_variation: str | None = None,
     hook_formula: dict[str, str] | None = None,
     channel_name: str = "Contos Religiosos",
+    config: AppConfig | None = None,
+    source_text: str | None = None,
 ) -> str:
     angle = narrative_angle or random.choice(NARRATIVE_ANGLES)
     hook = hook_formula or random.choice(HOOK_FORMULAS)
-    raw_cta = cta_variation or random.choice(CTA_VARIATIONS)
+    niche_key = (getattr(config, "niche_key", "biblico") if config else "biblico").strip().lower()
     channel_label = channel_name.strip() or "o nosso canal"
-    cta = raw_cta.format(channel=channel_label)
+
+    custom_ctas = list(getattr(config, "cta_examples", []) or []) if config else []
+    raw_cta = cta_variation or (random.choice(custom_ctas) if custom_ctas else random.choice(CTA_VARIATIONS))
+    try:
+        cta = raw_cta.format(channel=channel_label)
+    except Exception:
+        cta = raw_cta
 
     target_words = max(165, int(target_duration * 2.35))
     words_per_scene_min = max(27, target_words // 6 - 3)
     words_per_scene_max = max(36, target_words // 6 + 6)
+    has_source = bool((source_text or "").strip())
+
+    if niche_key != "biblico" or has_source:
+        niche_desc = (
+            (getattr(config, "niche_description", "") if config else "").strip()
+            or "Histórias curtas cinematográficas de altíssima retenção."
+        )
+        tone_desc = (
+            (getattr(config, "tone_instructions", "") if config else "").strip()
+            or "Narração envolvente e cinematográfica em Português do Brasil."
+        )
+        show_badge = bool(getattr(config, "show_top_badge", False)) if config else False
+        default_tags = list(getattr(config, "default_hashtags", []) or ["#historias", "#shorts"]) if config else ["#historias", "#shorts"]
+        tags_json = json.dumps(default_tags[:5], ensure_ascii=False)
+        badge_rule = (
+            '4. No campo "bible_reference", coloque uma etiqueta curta e impactante para o selo do topo (máx. 24 caracteres, ex: "RELATO #07", "ATLÂNTICO • 1872" ou referência da obra/passagem).'
+            if show_badge
+            else '4. Deixe o campo "bible_reference" como string vazia "" (este canal não usa selo no topo).'
+        )
+        source_rule = (
+            "\nMODO RESUMO / ADAPTAÇÃO DE HISTÓRIA ATIVADO:\n"
+            "- O usuário forneceu o texto/história-base na mensagem abaixo.\n"
+            "- Adapte e resuma FIELMENTE essa história em 6 cenas cinematográficas, mantendo os acontecimentos reais do texto, "
+            "os personagens principais e a reviravolta/desfecho — apenas elevando o ritmo, o gancho inicial e o impacto visual para vídeo vertical.\n"
+            if has_source
+            else ""
+        )
+        return f"""Você é um roteirista premiado especialista em vídeos verticais cinematográficos de altíssima retenção (TikTok, YouTube Shorts e Instagram Reels) em Português do Brasil.
+
+NICHO E DIRETRIZES DO CANAL ({channel_label} — {niche_key.upper()}):
+{niche_desc}
+
+TOM E RITMO DA NARRAÇÃO:
+{tone_desc}
+{source_rule}
+OBJETIVO DE RETENÇÃO:
+Crie uma narração envolvente e cinematográfica que ULTRAPASSE 62 segundos reais de áudio (duração alvo de {target_duration} segundos — escreva cerca de {target_words} palavras faladas no total, bem distribuídas em 6 cenas).
+
+{hook['instruction']}
+
+{angle['instruction']}
+
+DIREÇÃO DE ARTE OBRIGATÓRIA:
+{style.llm_guidance}
+
+PROIBIÇÕES ABSOLUTAS (NUNCA USE):
+- NUNCA comece o vídeo com cumprimentos, apresentações de canal ("Olá, bem-vindos...") ou clichês batidos como "Você sabia que", "Hoje vamos falar sobre", "Era uma vez" ou "Prepare-se para conhecer". Comece direto no gancho explosivo nos primeiros 2 segundos!
+- NUNCA use emojis, asteriscos, rubricas ou títulos internos dentro de "narration".
+- NUNCA gere violência gráfica explícita, gore extremo ou conteúdo que viole políticas do YouTube/TikTok (mesmo no nicho de terror, foque em terror psicológico, suspense, atmosfera e reviravolta!).
+
+REGRAS OBRIGATÓRIAS:
+1. Retorne APENAS um JSON válido, sem nenhum texto fora do JSON.
+2. Siga fielmente o nicho, o clima e o tom do canal descritos acima.
+3. Crie EXATAMENTE 6 CENAS bem desenvolvidas (cada cena DEVE ter entre {words_per_scene_min} e {words_per_scene_max} palavras na narração, 2 a 3 frases completas — totalizando pelo menos {target_words} palavras):
+   - Cena 1: Gancho explosivo imediato (máx. 16-17 palavras, seguindo a FÓRMULA DO GANCHO) + 1 frase que prende o espectador dentro da cena.
+   - Cena 2: Construção do cenário, do mistério, do conflito ou da tensão crescente.
+   - Cena 3: Complicação / ponto de virada — algo inesperado muda completamente a situação.
+   - Cena 4: Clímax dramático — o momento de maior impacto emocional, tensão ou revelação com riqueza sensorial.
+   - Cena 5: Consequência imediata / reviravolta ou descoberta marcante.
+   - Cena 6 (Desfecho, Reflexão ou Virada Final + CTA): Feche com impacto memorável coerente com o nicho e conclua naturalmente com este convite: "{cta}"
+{badge_rule}
+5. No campo "character_anchor", defina em INGLÊS a aparência visual fixa do protagonista principal coerente com a época/nicho da história (idade aproximada, rosto, cabelo, roupas exatas, cores e objeto marcante).
+6. Em cada "image_prompt", escreva em INGLÊS uma descrição visual cinematográfica (28 a 50 palavras) retratando EXATAMENTE aquela cena:
+   - Comece sempre pelo plano de câmera (ex: "Wide establishing shot of...", "Cinematic medium shot of...", "Dramatic low-angle shot of...", "Over-the-shoulder shot of...").
+   - Nas CENAS 1 a 5, reutilize de forma consistente a MESMA descrição física e vestimenta de "character_anchor" para o protagonista manter aparência idêntica!
+   - Na CENA 6, descreva uma imagem final atmosférica e marcante que combine com o clima do nicho (ex.: corredor vazio na neblina no terror, horizonte calmo na autoajuda, arquivo misterioso na mesa no mistério).
+   - NÃO coloque texto, letras ou marca d'água na imagem.
+7. No campo "stock_query", informe 2 a 3 palavras simples em INGLÊS relacionadas ao ambiente.
+
+FORMATO JSON EXATO:
+{{
+  "title": "Título magnético do vídeo (até 60 caracteres)",
+  "bible_reference": "",
+  "character_anchor": "Consistent English visual description of the protagonist (age, hair, exact clothing and colors)",
+  "description": "Descrição envolvente curta para TikTok/Shorts/Reels",
+  "hashtags": {tags_json},
+  "scenes": [
+    {{
+      "narration": "Narração rica e bem ritmada da cena com 2 a 3 frases envolventes totalizando cerca de 30 palavras.",
+      "image_prompt": "Wide cinematic shot featuring the exact protagonist from character_anchor in the scene, matching the exact mood and setting",
+      "stock_query": "dark misty street"
+    }}
+  ]
+}}
+"""
 
     return f"""Você é um roteirista premiado especialista em HISTÓRIAS BÍBLICAS cinematográficas de altíssima retenção para vídeos verticais (TikTok, YouTube Shorts e Instagram Reels) em Português do Brasil.
 Seu objetivo é criar uma narração profunda, envolvente e cinematográfica que ULTRAPASSE 62 segundos reais de áudio (duração alvo de {target_duration} segundos — escreva cerca de {target_words} palavras faladas no total, bem distribuídas nas 6 cenas).
@@ -362,8 +469,17 @@ def pick_next_biblical_topic(
             used_topics.clear()
             used_refs.clear()
 
+    niche_key = (getattr(config, "niche_key", "biblico") if config else "biblico").strip().lower()
+    custom_seeds = list(getattr(config, "seed_topics", []) or []) if config else []
+    if niche_key == "biblico":
+        topic_pool = custom_seeds + list(BIBLICAL_TOPICS)
+    else:
+        from src.profiles import NICHE_SEED_TOPICS
+
+        topic_pool = custom_seeds + list(NICHE_SEED_TOPICS.get(niche_key, []))
+
     available: list[str] = []
-    for candidate in BIBLICAL_TOPICS:
+    for candidate in topic_pool:
         norm_full = _normalize_text(candidate)
         norm_core = _normalize_text(_strip_reference_from_topic(candidate))
         cand_ref = _normalize_reference(_extract_reference_from_topic(candidate))
@@ -376,7 +492,7 @@ def pick_next_biblical_topic(
     if available:
         return random.choice(available)
 
-    # Todos os temas da lista base já foram usados -> gera tema inédito via Gemini!
+    # Todos os temas da lista base já foram usados (ou nicho livre sem banco fixo) -> gera tema inédito via Gemini!
     try:
         cfg = config or AppConfig.from_env()
         fresh = _generate_fresh_topic_with_gemini(recent_exclusions[:40], cfg)
@@ -385,7 +501,12 @@ def pick_next_biblical_topic(
     except Exception:
         pass
 
-    return random.choice(BIBLICAL_TOPICS)
+    if topic_pool:
+        return random.choice(topic_pool)
+    return "Uma história misteriosa e inesquecível que desafia toda explicação"
+
+
+pick_next_topic = pick_next_biblical_topic
 
 
 def record_topic_history(
@@ -482,10 +603,11 @@ def _parse_script(
     data: dict[str, Any],
     style: VisualStylePreset,
     narrative_angle_name: str = "",
+    config: AppConfig | None = None,
 ) -> VideoScript:
     raw_scenes = data.get("scenes") or []
     if not raw_scenes:
-        raise ValueError("A IA retornou um roteiro bíblico sem cenas.")
+        raise ValueError("A IA retornou um roteiro sem cenas.")
 
     character_anchor = re.sub(r"\s+", " ", str(data.get("character_anchor") or "").strip())
 
@@ -502,7 +624,7 @@ def _parse_script(
             if anchor_tokens and not any(tok in prompt_lower for tok in anchor_tokens):
                 raw_prompt = f"{raw_prompt}, protagonist appearance: {character_anchor}"
         styled_prompt = _apply_style_to_prompt(raw_prompt, style)
-        stock_query = str(item.get("stock_query", "ancient desert sunset")).strip()
+        stock_query = str(item.get("stock_query", "cinematic atmospheric scene")).strip()
         scenes.append(
             Scene(
                 index=idx,
@@ -515,11 +637,21 @@ def _parse_script(
     if not scenes:
         raise ValueError("Nenhuma cena válida com narração foi encontrada no JSON.")
 
+    fallback_tags = (
+        list(getattr(config, "default_hashtags", []) or [])
+        if config
+        else []
+    ) or ["#historiasbiblicas", "#biblia", "#fe", "#deus", "#shorts"]
     hashtags = [
         h if str(h).startswith("#") else f"#{h}"
-        for h in (data.get("hashtags") or ["#historiasbiblicas", "#biblia", "#fe", "#deus", "#shorts"])
+        for h in (data.get("hashtags") or fallback_tags)
     ]
-    bible_ref = str(data.get("bible_reference") or _extract_reference_from_topic(topic) or "").strip()
+    niche_key = (getattr(config, "niche_key", "biblico") if config else "biblico").strip().lower()
+    show_badge = bool(getattr(config, "show_top_badge", True)) if config else True
+    raw_ref = str(data.get("bible_reference") or "").strip()
+    if not raw_ref and niche_key == "biblico":
+        raw_ref = _extract_reference_from_topic(topic)
+    bible_ref = raw_ref if show_badge else ""
 
     return VideoScript(
         topic=topic,
@@ -534,6 +666,42 @@ def _parse_script(
     )
 
 
+def _build_user_prompt(
+    topic: str,
+    config: AppConfig,
+    hook_formula: dict[str, str],
+    narrative_angle: dict[str, str],
+    source_text: str | None = None,
+) -> str:
+    target_words = max(165, int(config.target_duration_seconds * 2.35))
+    niche_key = (getattr(config, "niche_key", "biblico") or "biblico").strip().lower()
+    clean_source = (source_text or "").strip()
+
+    if clean_source:
+        clipped = clean_source[:12000]
+        return (
+            f"Título/tema sugerido: {topic}\n"
+            f"Fórmula de gancho inicial (0-3s): {hook_formula['name']}\n"
+            f"Ângulo narrativo: {narrative_angle['name']}\n"
+            f"Duração alvo: {config.target_duration_seconds} segundos (escreva pelo menos {target_words} palavras no total "
+            "divididas em 6 cenas bem desenvolvidas com character_anchor consistente nas cenas 1 a 5).\n\n"
+            "HISTÓRIA / TEXTO-BASE PARA RESUMIR E ADAPTAR EM VÍDEO:\n"
+            f"{clipped}\n\n"
+            "Retorne APENAS o JSON válido."
+        )
+
+    label = "História bíblica escolhida" if niche_key == "biblico" else f"Tema escolhido ({niche_key})"
+    return (
+        f"{label}: {topic}\n"
+        f"Fórmula de gancho inicial (0-3s): {hook_formula['name']}\n"
+        f"Ângulo narrativo obrigatório: {narrative_angle['name']}\n"
+        f"Duração alvo: {config.target_duration_seconds} segundos (escreva pelo menos {target_words} palavras no total, "
+        "divididas em 6 cenas bem desenvolvidas de 2 a 3 frases cada, com character_anchor consistente nas cenas 1 a 5 "
+        "e desfecho marcante na Cena 6).\n"
+        "Retorne APENAS o JSON válido."
+    )
+
+
 def _generate_with_gemini(
     topic: str,
     config: AppConfig,
@@ -541,6 +709,7 @@ def _generate_with_gemini(
     narrative_angle: dict[str, str],
     cta_variation: str,
     hook_formula: dict[str, str],
+    source_text: str | None = None,
 ) -> tuple[VideoScript, str]:
     if not config.gemini_api_key:
         raise RuntimeError(
@@ -552,15 +721,7 @@ def _generate_with_gemini(
     from google.genai import types
 
     client = genai.Client(api_key=config.gemini_api_key)
-    target_words = max(165, int(config.target_duration_seconds * 2.35))
-    user_prompt = (
-        f"História bíblica escolhida: {topic}\n"
-        f"Fórmula de gancho inicial (0-3s): {hook_formula['name']}\n"
-        f"Ângulo narrativo obrigatório: {narrative_angle['name']}\n"
-        f"Duração alvo: {config.target_duration_seconds} segundos (escreva pelo menos {target_words} palavras no total, "
-        "divididas em 6 cenas bem desenvolvidas de 2 a 3 frases cada, com character_anchor consistente nas cenas 1 a 5 "
-        "e reflexão final marcante na Cena 6)."
-    )
+    user_prompt = _build_user_prompt(topic, config, hook_formula, narrative_angle, source_text=source_text)
 
     model_candidates: list[str] = [config.gemini_model]
     for fb in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash"):
@@ -574,6 +735,8 @@ def _generate_with_gemini(
         cta_variation,
         hook_formula=hook_formula,
         channel_name=config.channel_name,
+        config=config,
+        source_text=source_text,
     )
     last_err: Exception | None = None
     for model_name in model_candidates:
@@ -591,7 +754,7 @@ def _generate_with_gemini(
                 raise RuntimeError(f"Gemini ({model_name}) retornou resposta vazia.")
             angle_tag = f"{hook_formula['name']} + {narrative_angle['name']}"
             return (
-                _parse_script(topic, _extract_json(response.text), style, angle_tag),
+                _parse_script(topic, _extract_json(response.text), style, angle_tag, config=config),
                 f"gemini ({model_name})",
             )
         except Exception as exc:
@@ -609,6 +772,7 @@ def _generate_with_cloudflare_llm(
     narrative_angle: dict[str, str],
     cta_variation: str,
     hook_formula: dict[str, str],
+    source_text: str | None = None,
 ) -> tuple[VideoScript, str]:
     if not config.cloudflare_api_token:
         raise RuntimeError("CLOUDFLARE_API_TOKEN não configurado.")
@@ -628,15 +792,7 @@ def _generate_with_cloudflare_llm(
         config.cloudflare_account_id = account_id
 
     model_name = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-    target_words = max(165, int(config.target_duration_seconds * 2.35))
-    user_prompt = (
-        f"História bíblica escolhida: {topic}\n"
-        f"Fórmula de gancho inicial (0-3s): {hook_formula['name']}\n"
-        f"Ângulo narrativo: {narrative_angle['name']}\n"
-        f"Duração alvo: {config.target_duration_seconds} segundos (escreva pelo menos {target_words} palavras no total "
-        "em 6 cenas bem desenvolvidas, incluindo character_anchor consistente e reflexão final na Cena 6).\n"
-        "Retorne APENAS o JSON válido."
-    )
+    user_prompt = _build_user_prompt(topic, config, hook_formula, narrative_angle, source_text=source_text)
     sys_prompt = _build_system_prompt(
         style,
         config.target_duration_seconds,
@@ -644,6 +800,8 @@ def _generate_with_cloudflare_llm(
         cta_variation,
         hook_formula=hook_formula,
         channel_name=config.channel_name,
+        config=config,
+        source_text=source_text,
     )
     resp = requests.post(
         f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model_name}",
@@ -671,7 +829,7 @@ def _generate_with_cloudflare_llm(
         raise RuntimeError("Cloudflare Llama retornou resposta vazia.")
     angle_tag = f"{hook_formula['name']} + {narrative_angle['name']}"
     return (
-        _parse_script(topic, _extract_json(content), style, angle_tag),
+        _parse_script(topic, _extract_json(content), style, angle_tag, config=config),
         "cloudflare (llama-3.3-70b)",
     )
 
@@ -683,17 +841,12 @@ def _generate_with_groq(
     narrative_angle: dict[str, str],
     cta_variation: str,
     hook_formula: dict[str, str],
+    source_text: str | None = None,
 ) -> VideoScript:
     if not config.groq_api_key:
         raise RuntimeError("GROQ_API_KEY não configurada no arquivo .env.")
 
-    target_words = max(165, int(config.target_duration_seconds * 2.35))
-    user_prompt = (
-        f"História bíblica escolhida: {topic}\n"
-        f"Gancho (0-3s): {hook_formula['name']} | Ângulo: {narrative_angle['name']}\n"
-        f"Duração alvo: {config.target_duration_seconds} segundos (pelo menos {target_words} palavras em 6 cenas).\n"
-        "Retorne apenas o JSON válido."
-    )
+    user_prompt = _build_user_prompt(topic, config, hook_formula, narrative_angle, source_text=source_text)
     sys_prompt = _build_system_prompt(
         style,
         config.target_duration_seconds,
@@ -701,6 +854,8 @@ def _generate_with_groq(
         cta_variation,
         hook_formula=hook_formula,
         channel_name=config.channel_name,
+        config=config,
+        source_text=source_text,
     )
     resp = requests.post(
         "https://api.groq.com/openai/v1/chat/completions",
@@ -722,7 +877,7 @@ def _generate_with_groq(
     resp.raise_for_status()
     content = resp.json()["choices"][0]["message"]["content"]
     angle_tag = f"{hook_formula['name']} + {narrative_angle['name']}"
-    return _parse_script(topic, _extract_json(content), style, angle_tag)
+    return _parse_script(topic, _extract_json(content), style, angle_tag, config=config)
 
 
 def _generate_with_pollinations_text(
@@ -732,14 +887,9 @@ def _generate_with_pollinations_text(
     narrative_angle: dict[str, str],
     cta_variation: str,
     hook_formula: dict[str, str],
+    source_text: str | None = None,
 ) -> VideoScript:
-    target_words = max(165, int(config.target_duration_seconds * 2.35))
-    user_prompt = (
-        f"História bíblica escolhida: {topic}. "
-        f"Gancho (0-3s): {hook_formula['name']}. Ângulo: {narrative_angle['name']}. "
-        f"Escreva pelo menos {target_words} palavras em exatamente 6 cenas com character_anchor e reflexão final na cena 6. "
-        "Retorne APENAS o JSON válido."
-    )
+    user_prompt = _build_user_prompt(topic, config, hook_formula, narrative_angle, source_text=source_text)
     sys_prompt = _build_system_prompt(
         style,
         config.target_duration_seconds,
@@ -747,6 +897,8 @@ def _generate_with_pollinations_text(
         cta_variation,
         hook_formula=hook_formula,
         channel_name=config.channel_name,
+        config=config,
+        source_text=source_text,
     )
 
     models_to_try = ["openai-fast", "openai"]
@@ -778,7 +930,7 @@ def _generate_with_pollinations_text(
             if not content.strip():
                 raise ValueError("Campo content vazio na resposta do Pollinations LLM.")
             angle_tag = f"{hook_formula['name']} + {narrative_angle['name']}"
-            return _parse_script(topic, _extract_json(content), style, angle_tag)
+            return _parse_script(topic, _extract_json(content), style, angle_tag, config=config)
         except Exception as exc:
             last_err = exc
             if attempt < len(models_to_try):
@@ -860,18 +1012,24 @@ def generate_demo_script(
     )
 
 
-def generate_script(topic: str, config: AppConfig, demo: bool = False) -> tuple[VideoScript, str]:
+def generate_script(
+    topic: str,
+    config: AppConfig,
+    demo: bool = False,
+    source_text: str | None = None,
+) -> tuple[VideoScript, str]:
     """
-    Gera o roteiro bíblico diversificado (>62s em 6 cenas) sorteando fórmula de gancho (0-3s),
-    ângulo narrativo e CTA com assinatura do canal a cada chamada.
+    Gera o roteiro diversificado (>62s em 6 cenas) adaptado ao nicho ativo (ou resumindo `source_text`),
+    sorteando fórmula de gancho (0-3s), ângulo narrativo e CTA com assinatura do canal a cada chamada.
     """
     style = get_visual_style(config.visual_style)
     if demo:
-        return generate_demo_script(topic, style_key=style.key, channel_name=config.channel_name), "demo-biblico"
+        return generate_demo_script(topic, style_key=style.key, channel_name=config.channel_name), "demo-local"
 
     hook_formula = random.choice(HOOK_FORMULAS)
     narrative_angle = random.choice(NARRATIVE_ANGLES)
-    cta_variation = random.choice(CTA_VARIATIONS)
+    custom_ctas = list(getattr(config, "cta_examples", []) or [])
+    cta_variation = random.choice(custom_ctas) if custom_ctas else random.choice(CTA_VARIATIONS)
 
     provider = config.resolve_llm_provider()
     attempts: list[str] = [provider]
@@ -883,17 +1041,25 @@ def generate_script(topic: str, config: AppConfig, demo: bool = False) -> tuple[
     for p in attempts:
         try:
             if p == "gemini" and config.gemini_api_key:
-                return _generate_with_gemini(topic, config, style, narrative_angle, cta_variation, hook_formula)
+                return _generate_with_gemini(
+                    topic, config, style, narrative_angle, cta_variation, hook_formula, source_text=source_text
+                )
             if p == "cloudflare" and config.cloudflare_api_token:
-                return _generate_with_cloudflare_llm(topic, config, style, narrative_angle, cta_variation, hook_formula)
+                return _generate_with_cloudflare_llm(
+                    topic, config, style, narrative_angle, cta_variation, hook_formula, source_text=source_text
+                )
             if p == "groq" and config.groq_api_key:
                 return (
-                    _generate_with_groq(topic, config, style, narrative_angle, cta_variation, hook_formula),
+                    _generate_with_groq(
+                        topic, config, style, narrative_angle, cta_variation, hook_formula, source_text=source_text
+                    ),
                     f"groq ({config.groq_model})",
                 )
             if p == "pollinations":
                 return (
-                    _generate_with_pollinations_text(topic, config, style, narrative_angle, cta_variation, hook_formula),
+                    _generate_with_pollinations_text(
+                        topic, config, style, narrative_angle, cta_variation, hook_formula, source_text=source_text
+                    ),
                     "pollinations-llm (grátis)",
                 )
         except Exception as exc:

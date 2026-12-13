@@ -69,10 +69,51 @@ VISUAL_STYLES: dict[str, VisualStylePreset] = {
             "rompendo nuvens ou sombras e atmosfera solene de obra de museu."
         ),
         prompt_suffix=(
-            "masterpiece epic biblical oil painting in dramatic chiaroscuro style of Caravaggio and Rembrandt "
-            "blended with modern cinematic concept art, radiant golden heavenly light rays cutting through deep shadows, "
-            "rich brushwork, warm ochre and deep sapphire palette, monumental vertical 9:16 composition, "
-            "no text, no watermark"
+            "masterpiece epic oil painting in dramatic chiaroscuro style of Caravaggio and Rembrandt "
+            "blended with modern cinematic concept art, radiant dramatic light rays cutting through deep shadows, "
+            "rich brushwork, monumental vertical 9:16 composition, no text, no watermark"
+        ),
+    ),
+    "3d_sombrio": VisualStylePreset(
+        key="3d_sombrio",
+        label="3D Sombrio (Coraline / Tim Burton Dark)",
+        llm_guidance=(
+            "Estilo visual escolhido: ANIMAÇÃO 3D SOMBRIA E ATMOSFÉRICA (estilo Coraline / Tim Burton / Pixar Dark). "
+            "Descreva personagens 3D estilizados com olhos expressivos e sombras profundas, cenários sinistros com "
+            "neblina fria, iluminação azul-meia-noite e lampejos âmbar/vermelho, mantendo o protagonista idêntico nas cenas."
+        ),
+        prompt_suffix=(
+            "dark eerie 3D animated horror feature film still in Coraline and Tim Burton dark Pixar style, "
+            "stylized 3D character with expressive haunted eyes, moody midnight blue fog and flickering amber shadows, "
+            "atmospheric cinematic lighting, Octane 3D render, vertical 9:16 composition, no text, no watermark"
+        ),
+    ),
+    "terror_gotico": VisualStylePreset(
+        key="terror_gotico",
+        label="Terror Gótico / Dark Fantasy",
+        llm_guidance=(
+            "Estilo visual escolhido: TERROR GÓTICO / DARK FANTASY CINEMATOGRÁFICO. "
+            "Descreva mansões antigas, corredores escuros, névoa espessa, luz de vela ou luar pálido, "
+            "silhuetas inquietantes e contrastes profundos de sombra e terror psicológico (sem gore explícito)."
+        ),
+        prompt_suffix=(
+            "cinematic gothic dark horror fantasy art, eerie moonlit fog, oppressive deep shadows, "
+            "flickering candlelight, haunting atmospheric mystery, unsettling surreal mood, "
+            "chiaroscuro dark teal and crimson accents, vertical 9:16 composition, no text, no watermark"
+        ),
+    ),
+    "noir": VisualStylePreset(
+        key="noir",
+        label="Cinema Noir / Suspense & Mistério",
+        llm_guidance=(
+            "Estilo visual escolhido: CINEMA NOIR / DOCUMENTÁRIO DE SUSPENSE E MISTÉRIO (estilo filme investigativo). "
+            "Descreva ruas chuvosas à noite, luzes de poste cortando a névoa, escritórios antigos, arquivos misteriosos, "
+            "sombras dramáticas e enquadramentos tensos de thriller cinematográfico."
+        ),
+        prompt_suffix=(
+            "moody neo-noir suspense thriller film still, rain-slicked shadows, dramatic volumetric streetlights "
+            "cutting through cold mist, deep cinematic contrast, muted teal and warm amber accents, "
+            "35mm cinema lens depth of field, vertical 9:16 framing, no text, no watermark"
         ),
     ),
 }

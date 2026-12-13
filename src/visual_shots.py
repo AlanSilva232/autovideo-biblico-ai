@@ -62,7 +62,7 @@ def expand_scene_to_shots(
             parts.append(f"Consistent protagonist appearance: {anchor}")
         if count > 1:
             parts.append(
-                "Continuity: this is the same biblical moment as the other shot of this scene; "
+                "Continuity: this is the same story moment as the other shot of this scene; "
                 "keep identity, wardrobe, setting, color palette and lighting consistent."
             )
         shots.append(

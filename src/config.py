@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.visual_shots import clamp_shots_per_scene
@@ -78,6 +78,16 @@ class AppConfig:
     caption_font_size: int
     output_dir: Path
     visual_shots_per_scene: int = 2
+    # Multi-Nicho / Perfil ativo (padrão mantém compatibilidade 100% com o canal bíblico)
+    profile_id: str = "biblico"
+    niche_key: str = "biblico"
+    niche_description: str = ""
+    tone_instructions: str = ""
+    music_mood: str = "celestial"
+    show_top_badge: bool = True
+    default_hashtags: list[str] = field(default_factory=lambda: ["#historiasbiblicas", "#biblia", "#fe", "#shorts"])
+    cta_examples: list[str] = field(default_factory=list)
+    seed_topics: list[str] = field(default_factory=list)
 
     @classmethod
     def from_env(cls, env_path: Path | None = None) -> "AppConfig":

@@ -47,12 +47,27 @@ class _MoviePyRenderLogger(ProgressBarLogger):
             self._cb(pct, f"Renderizando vídeo: {pct}% ({value}/{total} frames)")
 
 
-def _make_reference_badge(bible_reference: str, video_width: int) -> tuple[np.ndarray, np.ndarray] | None:
-    """Cria um selo dourado discreto no topo com a referência bíblica (ex: DANIEL 6:16-23)."""
+def _hex_to_rgb(color: str, fallback: tuple[int, int, int] = (255, 212, 71)) -> tuple[int, int, int]:
+    cleaned = (color or "").strip().lstrip("#")
+    if len(cleaned) == 6:
+        try:
+            return int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16)
+        except ValueError:
+            pass
+    return fallback
+
+
+def _make_reference_badge(
+    bible_reference: str,
+    video_width: int,
+    accent_hex: str = "#FFD447",
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Cria um selo discreto no topo (ex: DANIEL 6:16-23 ou ATLÂNTICO • 1872)."""
     ref = bible_reference.strip().upper()
     if not ref:
         return None
 
+    r, g, b = _hex_to_rgb(accent_hex)
     badge_h = 110
     img = Image.new("RGBA", (video_width, badge_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -71,12 +86,12 @@ def _make_reference_badge(bible_reference: str, video_width: int) -> tuple[np.nd
         [x1, y1, x2, y2],
         radius=28,
         fill=(14, 11, 8, 165),
-        outline=(255, 212, 71, 220),
+        outline=(r, g, b, 220),
         width=3,
     )
     tx = (video_width - tw) // 2
     ty = (badge_h - th) // 2 - bbox[1]
-    draw.text((tx, ty), ref, font=font, fill=(255, 220, 102, 255), stroke_width=2, stroke_fill=(0, 0, 0, 210))
+    draw.text((tx, ty), ref, font=font, fill=(r, g, b, 255), stroke_width=2, stroke_fill=(0, 0, 0, 210))
 
     rgba = np.array(img)
     alpha = rgba[:, :, 3:4].astype(np.float32) / 255.0
@@ -356,7 +371,16 @@ def compose_video(
             srt_output_path=srt_output_path,
         )
         cap_starts, cap_prepared = _prepare_caption_layers(overlays)
-        badge = _make_reference_badge(bible_reference, config.video_width) if bible_reference else None
+        show_badge = bool(getattr(config, "show_top_badge", True))
+        badge = (
+            _make_reference_badge(
+                bible_reference,
+                config.video_width,
+                accent_hex=getattr(config, "caption_highlight_color", "#FFD447"),
+            )
+            if (show_badge and bible_reference)
+            else None
+        )
         watermark = _make_channel_watermark(config.channel_name, config.channel_handle, config.video_width)
         badge_y = 58
         watermark_y = 166 if badge is not None else 66

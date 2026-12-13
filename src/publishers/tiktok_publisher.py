@@ -35,24 +35,31 @@ def _get_tiktok_env() -> dict[str, str]:
     }
 
 
-def _load_token_data() -> dict[str, Any] | None:
-    if not TIKTOK_TOKEN_PATH.exists():
+def _resolve_tt_paths(credentials_dir: Path | None = None) -> tuple[Path, Path, Path]:
+    cdir = Path(credentials_dir) if credentials_dir is not None else CREDENTIALS_DIR
+    return cdir, cdir / "tiktok_token.json", cdir / "tiktok_oauth_state.json"
+
+
+def _load_token_data(credentials_dir: Path | None = None) -> dict[str, Any] | None:
+    _cdir, token_path, _state_path = _resolve_tt_paths(credentials_dir)
+    if not token_path.exists():
         return None
     try:
-        return json.loads(TIKTOK_TOKEN_PATH.read_text(encoding="utf-8"))
+        return json.loads(token_path.read_text(encoding="utf-8"))
     except Exception:
         return None
 
 
-def _save_token_data(data: dict[str, Any]) -> None:
-    CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
-    TIKTOK_TOKEN_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+def _save_token_data(data: dict[str, Any], credentials_dir: Path | None = None) -> None:
+    cdir, token_path, _state_path = _resolve_tt_paths(credentials_dir)
+    cdir.mkdir(parents=True, exist_ok=True)
+    token_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def get_tiktok_status() -> dict[str, Any]:
+def get_tiktok_status(credentials_dir: Path | None = None) -> dict[str, Any]:
     env = _get_tiktok_env()
     has_keys = bool(env["client_key"] and env["client_secret"])
-    token_data = _load_token_data()
+    token_data = _load_token_data(credentials_dir)
     connected = bool(token_data and token_data.get("access_token"))
     display_name = (token_data or {}).get("display_name", "")
     return {
@@ -65,17 +72,17 @@ def get_tiktok_status() -> dict[str, Any]:
     }
 
 
-def build_tiktok_auth_url() -> str:
+def build_tiktok_auth_url(credentials_dir: Path | None = None) -> str:
     env = _get_tiktok_env()
     if not (env["client_key"] and env["client_secret"]):
         raise RuntimeError(
             "Configure TIKTOK_CLIENT_KEY e TIKTOK_CLIENT_SECRET no arquivo .env antes de conectar o TikTok."
         )
     state = secrets.token_urlsafe(24)
-    CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
-    TIKTOK_STATE_PATH.write_text(json.dumps({"state": state, "created_at": time.time()}), encoding="utf-8")
+    cdir, _token_path, state_path = _resolve_tt_paths(credentials_dir)
+    cdir.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({"state": state, "created_at": time.time()}), encoding="utf-8")
 
-    # No modo "inbox" (padrão no Sandbox), só exige video.upload — pedir video.publish sem Direct Post ativado gera erro de scope!
     if env["publish_mode"] == "direct":
         scopes = "user.info.basic,video.upload,video.publish"
     else:
@@ -91,10 +98,11 @@ def build_tiktok_auth_url() -> str:
     return f"{TIKTOK_AUTH_URL}?{urllib.parse.urlencode(params)}"
 
 
-def complete_tiktok_oauth(code: str, state: str) -> dict[str, Any]:
+def complete_tiktok_oauth(code: str, state: str, credentials_dir: Path | None = None) -> dict[str, Any]:
     env = _get_tiktok_env()
-    if TIKTOK_STATE_PATH.exists():
-        saved_state = json.loads(TIKTOK_STATE_PATH.read_text(encoding="utf-8")).get("state")
+    _cdir, _token_path, state_path = _resolve_tt_paths(credentials_dir)
+    if state_path.exists():
+        saved_state = json.loads(state_path.read_text(encoding="utf-8")).get("state")
         if saved_state and state != saved_state:
             raise RuntimeError("Estado OAuth inválido (CSRF mismatch). Tente conectar novamente.")
 
@@ -117,11 +125,11 @@ def complete_tiktok_oauth(code: str, state: str) -> dict[str, Any]:
 
     token_data["expires_at"] = time.time() + int(token_data.get("expires_in", 86400)) - 120
     token_data["display_name"] = _fetch_display_name(token_data["access_token"])
-    _save_token_data(token_data)
+    _save_token_data(token_data, credentials_dir=credentials_dir)
     return token_data
 
 
-def complete_tiktok_oauth_from_url(pasted_value: str) -> dict[str, Any]:
+def complete_tiktok_oauth_from_url(pasted_value: str, credentials_dir: Path | None = None) -> dict[str, Any]:
     """Extrai code e state da URL completa colada da barra de endereço (ou do código direto) e conclui o OAuth."""
     raw = (pasted_value or "").strip()
     if not raw:
@@ -137,13 +145,13 @@ def complete_tiktok_oauth_from_url(pasted_value: str) -> dict[str, Any]:
             raise RuntimeError(f"TikTok retornou erro na autorização: {err}")
         if not code:
             raise ValueError("Parâmetro 'code' não encontrado na URL colada.")
-        return complete_tiktok_oauth(code=code, state=state)
+        return complete_tiktok_oauth(code=code, state=state, credentials_dir=credentials_dir)
 
-    # Caso o usuário tenha colado apenas o código diretamente
+    _cdir, _token_path, state_path = _resolve_tt_paths(credentials_dir)
     saved_state = ""
-    if TIKTOK_STATE_PATH.exists():
-        saved_state = json.loads(TIKTOK_STATE_PATH.read_text(encoding="utf-8")).get("state", "")
-    return complete_tiktok_oauth(code=raw, state=saved_state)
+    if state_path.exists():
+        saved_state = json.loads(state_path.read_text(encoding="utf-8")).get("state", "")
+    return complete_tiktok_oauth(code=raw, state=saved_state, credentials_dir=credentials_dir)
 
 
 def _fetch_display_name(access_token: str) -> str:
@@ -162,8 +170,8 @@ def _fetch_display_name(access_token: str) -> str:
     return "Conta TikTok"
 
 
-def _get_valid_access_token() -> str:
-    token_data = _load_token_data()
+def _get_valid_access_token(credentials_dir: Path | None = None) -> str:
+    token_data = _load_token_data(credentials_dir)
     if not token_data or not token_data.get("access_token"):
         raise RuntimeError(
             "Conta do TikTok não conectada. Abra o painel Web (aba Contas Conectadas) e clique em 'Conectar TikTok'."
@@ -195,12 +203,13 @@ def _get_valid_access_token() -> str:
 
     refreshed["expires_at"] = time.time() + int(refreshed.get("expires_in", 86400)) - 120
     refreshed["display_name"] = token_data.get("display_name") or _fetch_display_name(refreshed["access_token"])
-    _save_token_data(refreshed)
+    _save_token_data(refreshed, credentials_dir=credentials_dir)
     return str(refreshed["access_token"])
 
 
-def disconnect_tiktok() -> None:
-    for p in (TIKTOK_TOKEN_PATH, TIKTOK_STATE_PATH):
+def disconnect_tiktok(credentials_dir: Path | None = None) -> None:
+    _cdir, token_path, state_path = _resolve_tt_paths(credentials_dir)
+    for p in (token_path, state_path):
         if p.exists():
             p.unlink()
 
@@ -210,6 +219,7 @@ def upload_to_tiktok(
     caption: str,
     publish_mode: str | None = None,
     privacy_level: str | None = None,
+    credentials_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
     Faz upload oficial via TikTok Content Posting API v2 (FILE_UPLOAD em chunks):
@@ -223,7 +233,7 @@ def upload_to_tiktok(
     env = _get_tiktok_env()
     mode = (publish_mode or env["publish_mode"] or "inbox").strip().lower()
     privacy = (privacy_level or env["privacy_level"] or "SELF_ONLY").strip().upper()
-    access_token = _get_valid_access_token()
+    access_token = _get_valid_access_token(credentials_dir)
 
     video_size = video_path.stat().st_size
     # TikTok recomenda chunks entre 5MB e 64MB (para vídeos <= 15MB, envia em 1 único chunk!)

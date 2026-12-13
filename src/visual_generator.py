@@ -72,6 +72,9 @@ FOOOCUS_STYLE_MAP: dict[str, list[str]] = {
     "realista": ["Fooocus V2", "Fooocus Photograph", "Fooocus Sharp", "sai-cinematic"],
     "3d": ["sai-3d-model"],
     "pintura": ["artstyle-renaissance"],
+    "3d_sombrio": ["sai-3d-model", "mre-dark-dream"],
+    "terror_gotico": ["mre-dark-dream", "mre-gloomy-art"],
+    "noir": ["Fooocus V2", "sai-cinematic", "Fooocus Sharp"],
 }
 
 FOOOCUS_STYLE_PREFIX: dict[str, str] = {
@@ -80,9 +83,22 @@ FOOOCUS_STYLE_PREFIX: dict[str, str] = {
         "stylized 3D animated characters with expressive large eyes and smooth stylized features, "
         "vibrant cinematic 3D lighting, Octane render, "
     ),
+    "3d_sombrio": (
+        "Dark eerie 3D animated movie still in Coraline and Tim Burton dark Pixar CGI style, "
+        "stylized 3D animated character with expressive haunted eyes, eerie midnight fog and dramatic dark shadows, "
+        "cinematic horror 3D lighting, Octane render, "
+    ),
+    "terror_gotico": (
+        "Dark gothic horror fantasy cinematic artwork, eerie haunting atmosphere, deep oppressive shadows, "
+        "cold moonlight and fog, unsettling psychological thriller mood, "
+    ),
+    "noir": (
+        "Moody cinematic neo-noir thriller film still, dramatic chiaroscuro shadows, misty night lighting, "
+        "atmospheric suspense documentary cinematography, "
+    ),
     "ilustracao": (
-        "epic semi-realistic biblical digital illustration, painterly brushstrokes, "
-        "golden divine light rays, storybook concept art, "
+        "epic semi-realistic digital illustration, painterly brushstrokes, "
+        "golden cinematic light rays, storybook concept art, "
     ),
     "pintura": (
         "dramatic classical Renaissance oil painting on canvas, visible rich oil brushstrokes, "
@@ -96,13 +112,19 @@ FOOOCUS_STYLE_NEGATIVE: dict[str, str] = {
         "photorealistic, realistic photo, live action, real human, real actor, "
         "realistic skin pores, DSLR photograph, film photography, 2d flat drawing, "
     ),
+    "3d_sombrio": (
+        "photorealistic, realistic photo, live action, real human, real actor, "
+        "bright sunny cheerful daylight, pastel cute colors, DSLR photograph, 2d flat drawing, "
+    ),
+    "terror_gotico": "bright cheerful daylight, sunny beach, cartoon comedy, cute pastel, ",
+    "noir": "bright sunny cheerful cartoon, pastel colors, anime, ",
     "ilustracao": "photograph, live action, DSLR, raw photo, ",
     "pintura": "photograph, live action, DSLR, 3d render, cgi, ",
     "realista": "cartoon, anime, 3d render, illustration, painting, ",
 }
 
 FOOOCUS_NEGATIVE_PROMPT = (
-    "text, watermark, letters, signature, logo, modern clothes, modern buildings, "
+    "text, watermark, letters, signature, logo, "
     "deformed face, ugly eyes, extra fingers, mutated hands, blurry, low quality, cropped head"
 )
 
@@ -161,10 +183,15 @@ def _download_fooocus_image(
     style_selections = FOOOCUS_STYLE_MAP.get(style_key, FOOOCUS_STYLE_MAP["3d"])
     style_prefix = FOOOCUS_STYLE_PREFIX.get(style_key, "")
     style_neg = FOOOCUS_STYLE_NEGATIVE.get(style_key, "")
+    niche_neg = (
+        "modern clothes, modern buildings, "
+        if getattr(config, "niche_key", "biblico") == "biblico"
+        else ""
+    )
     full_prompt = f"{style_prefix}{scene.image_prompt}".strip()
-    full_negative = f"{style_neg}{FOOOCUS_NEGATIVE_PROMPT}".strip()
-    # CFG mais alto (6.5) no modo 3D/pintura obriga o Juggernaut XL a obedecer o estilo estilizado
-    cfg_scale = 6.5 if style_key in ("3d", "pintura") else 4.0
+    full_negative = f"{style_neg}{niche_neg}{FOOOCUS_NEGATIVE_PROMPT}".strip()
+    # CFG mais alto (6.5) nos modos 3D/gótico/pintura obriga o Juggernaut XL a obedecer o estilo estilizado
+    cfg_scale = 6.5 if style_key in ("3d", "3d_sombrio", "terror_gotico", "pintura") else 4.0
     seed = int(hashlib.md5(f"{scene.index}-{scene.image_prompt}".encode("utf-8")).hexdigest()[:8], 16) % 2_000_000_000
 
     payload = {

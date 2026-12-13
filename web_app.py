@@ -20,7 +20,17 @@ from src.batch_generator import (
     update_env_fooocus_settings,
 )
 from src.config import AppConfig
+from src.music_generator import MUSIC_MOODS
 from src.pipeline import run_video_pipeline
+from src.profiles import (
+    DEFAULT_PROFILE_ID,
+    NICHE_TEMPLATES,
+    create_profile,
+    delete_profile,
+    get_profile,
+    list_profiles,
+    update_profile,
+)
 from src.publishers.kwai_packager import KWAI_STUDIO_URL
 from src.publishers.tiktok_publisher import (
     build_tiktok_auth_url,
@@ -135,14 +145,15 @@ SCHEDULER = SchedulerEngine(
 )
 
 
-def _delete_video_folder(folder_name: str) -> dict[str, Any]:
-    """Apaga a pasta do vídeo gerado e remove também o registro correspondente do historico.json."""
+def _delete_video_folder(folder_name: str, profile_id: str | None = None) -> dict[str, Any]:
+    """Apaga a pasta do vídeo gerado do perfil e remove o registro correspondente do historico.json."""
     clean_name = folder_name.strip()
     if not clean_name or "/" in clean_name or "\\" in clean_name or ".." in clean_name:
         raise ValueError("Nome de pasta inválido.")
 
-    target_dir = (OUTPUT_DIR / clean_name).resolve()
-    out_root = OUTPUT_DIR.resolve()
+    prof = get_profile(profile_id)
+    out_root = prof.output_dir.resolve()
+    target_dir = (out_root / clean_name).resolve()
     if target_dir.parent != out_root or not target_dir.exists() or not target_dir.is_dir():
         raise FileNotFoundError(f"Pasta de vídeo não encontrada: {clean_name}")
 
@@ -170,18 +181,20 @@ def _delete_video_folder(folder_name: str) -> dict[str, Any]:
         ) from last_err
 
     removed_hist = remove_topic_from_history(
-        history_path=OUTPUT_DIR / "historico.json",
+        history_path=prof.history_path,
         folder_name=clean_name,
         topic=topic,
     )
     return {"ok": True, "deleted_folder": clean_name, "history_removed": removed_hist}
 
 
-def _list_recent_videos() -> list[dict[str, Any]]:
-    if not OUTPUT_DIR.exists():
+def _list_recent_videos(profile_id: str | None = None) -> list[dict[str, Any]]:
+    prof = get_profile(profile_id)
+    out_dir = prof.output_dir
+    if not out_dir.exists():
         return []
     videos: list[dict[str, Any]] = []
-    for folder in sorted(OUTPUT_DIR.iterdir(), key=lambda p: p.name, reverse=True):
+    for folder in sorted(out_dir.iterdir(), key=lambda p: p.name, reverse=True):
         if not folder.is_dir():
             continue
         mp4 = folder / "video_final.mp4"
@@ -203,10 +216,11 @@ def _list_recent_videos() -> list[dict[str, Any]]:
                 hashtags = data.get("hashtags") or []
             except Exception:
                 pass
-        rel_url = f"/output/{urllib.parse.quote(folder.name)}/video_final.mp4"
+        rel_url = f"/profile-output/{urllib.parse.quote(prof.id)}/{urllib.parse.quote(folder.name)}/video_final.mp4"
         kwai_caption = f"{title}\n\n{description}\n\n{' '.join(hashtags)} #kwai".strip()
         videos.append(
             {
+                "profile_id": prof.id,
                 "folder": folder.name,
                 "title": title,
                 "bible_reference": ref,
@@ -224,8 +238,9 @@ def _list_recent_videos() -> list[dict[str, Any]]:
 
 def _run_generation_thread(params: dict[str, Any]) -> None:
     try:
+        prof = get_profile(str(params.get("profile_id") or "").strip() or None)
         config = AppConfig.from_env(ROOT_DIR / ".env")
-        config.output_dir = OUTPUT_DIR
+        prof.apply_to_config(config)
         config.music_dir = ROOT_DIR / "assets" / "music"
 
         style = str(params.get("style") or config.visual_style).strip().lower()
@@ -235,6 +250,10 @@ def _run_generation_thread(params: dict[str, Any]) -> None:
         voice = str(params.get("voice") or "").strip()
         if voice:
             config.tts_voice = voice
+
+        mood = str(params.get("music_mood") or "").strip().lower()
+        if mood in MUSIC_MOODS:
+            config.music_mood = mood
 
         duration = int(params.get("duration") or config.target_duration_seconds)
         config.target_duration_seconds = max(35, min(110, duration))
@@ -247,15 +266,21 @@ def _run_generation_thread(params: dict[str, Any]) -> None:
                 params.get("visual_shots_per_scene"), default=config.visual_shots_per_scene
             )
         topic = str(params.get("topic") or "").strip() or None
+        source_text = str(params.get("source_text") or "").strip() or None
 
         result = run_video_pipeline(
             topic=topic,
             config=config,
             on_progress=JOB.progress,
+            source_text=source_text,
         )
-        rel_url = f"/output/{urllib.parse.quote(result.project_dir.name)}/video_final.mp4"
+        rel_url = (
+            f"/profile-output/{urllib.parse.quote(prof.id)}/"
+            f"{urllib.parse.quote(result.project_dir.name)}/video_final.mp4"
+        )
         JOB.finish(
             {
+                "profile_id": prof.id,
                 "folder": result.project_dir.name,
                 "title": result.script.title,
                 "bible_reference": result.script.bible_reference,
@@ -309,11 +334,23 @@ HTML_PAGE = """<!DOCTYPE html>
   .card h2 { margin: 0 0 12px; font-size: 16px; color: var(--gold); }
   label { display: block; font-size: 12.5px; color: var(--muted); margin: 12px 0 5px; font-weight: 600; }
   label:first-child { margin-top: 0; }
-  input[type=text], input[type=datetime-local], input[type=number], select {
+  input[type=text], input[type=datetime-local], input[type=number], input[type=color], select, textarea {
     width: 100%; background: #100e0c; color: var(--text); border: 1px solid #352d25;
-    border-radius: 10px; padding: 10px 12px; font-size: 13.5px; outline: none;
+    border-radius: 10px; padding: 10px 12px; font-size: 13.5px; outline: none; font-family: inherit;
   }
-  input:focus, select:focus { border-color: var(--gold); }
+  textarea { resize: vertical; line-height: 1.45; }
+  input:focus, select:focus, textarea:focus { border-color: var(--gold); }
+  .profile-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: #14110f; border: 1px solid #352c22; border-radius: 14px; padding: 10px 14px; margin-bottom: 16px;
+  }
+  .profile-bar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex: 1; }
+  .tpl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .tpl-btn {
+    background: #100e0c; border: 1px solid #352d25; border-radius: 10px; padding: 10px; text-align: left;
+    color: var(--text); cursor: pointer; font-size: 12.5px;
+  }
+  .tpl-btn:hover { border-color: var(--gold); background: #211b10; }
   .styles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .style-btn {
     background: #110f0d; border: 1px solid #322a22; color: var(--text); border-radius: 10px;
@@ -372,34 +409,58 @@ HTML_PAGE = """<!DOCTYPE html>
 <div class="container">
   <header>
     <div>
-      <h1>AutoVideo Bíblico AI</h1>
-      <div class="sub">Geração 1-clique + Piloto Automático Diário (YouTube Shorts · TikTok · Kwai)</div>
+      <h1>AutoVideo AI Studio</h1>
+      <div class="sub">Multi-Nicho · Perfis Isolados · Fooocus 12 Imagens · Piloto Automático (YouTube · TikTok · Kwai)</div>
     </div>
     <div class="tabs">
-      <button class="tab-btn active" onclick="openTab('criar', this)">🎬 Criar Vídeo</button>
-      <button class="tab-btn" onclick="openTab('lote', this)">📦 Lote Semanal (Fooocus)</button>
-      <button class="tab-btn" onclick="openTab('agenda', this)">📅 Agenda & Piloto Automático</button>
-      <button class="tab-btn" onclick="openTab('contas', this)">🔗 Contas Conectadas</button>
+      <button class="tab-btn active" data-tab="criar" onclick="openTab('criar', this)">🎬 Criar Vídeo</button>
+      <button class="tab-btn" data-tab="lote" onclick="openTab('lote', this)">📦 Lote Semanal</button>
+      <button class="tab-btn" data-tab="agenda" onclick="openTab('agenda', this)">📅 Agenda & Piloto</button>
+      <button class="tab-btn" data-tab="contas" onclick="openTab('contas', this)">🔗 Contas</button>
+      <button class="tab-btn" data-tab="perfis" onclick="openTab('perfis', this)">🎭 Perfis & Nichos</button>
     </div>
   </header>
+
+  <div class="profile-bar">
+    <div class="profile-bar-left">
+      <span style="font-size:12px;color:var(--muted);font-weight:700;text-transform:uppercase;">Canal / Perfil ativo:</span>
+      <select id="activeProfileSelect" onchange="switchProfile(this.value)" style="width:auto;min-width:250px;padding:8px 12px;font-weight:700;color:var(--gold);"></select>
+      <span id="activeProfileSummary" style="font-size:12px;color:var(--muted);"></span>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn-sec" onclick="openNewProfileForm()">➕ Novo Perfil / Nicho</button>
+    </div>
+  </div>
 
   <!-- ABA 1: CRIAR VÍDEO -->
   <div id="tab-criar" class="tab-pane active">
     <div class="grid-2">
       <div class="card">
-        <label for="topic">História bíblica (deixe vazio para sortear uma inédita automaticamente)</label>
-        <input id="topic" type="text" placeholder="Ex: Moisés abrindo o Mar Vermelho (ou deixe em branco)" />
+        <label for="topic" id="topicLabel">Tema ou história (deixe vazio para sortear uma inédita do nicho)</label>
+        <input id="topic" type="text" placeholder="Ex: Um hotel abandonado onde o elevador para às 3h14 (ou deixe em branco)" />
+
+        <label for="sourceText">📝 Resumir história / texto livre (opcional — cole qualquer conto, notícia, resumo de livro/filme ou roteiro base)</label>
+        <textarea id="sourceText" rows="3" placeholder="Opcional: cole aqui uma história longa ou resumo para a IA adaptar em 6 cenas cinematográficas no tom deste perfil..."></textarea>
 
         <label>Estilo visual</label>
         <div class="styles" id="styles">
+          <button type="button" class="style-btn active" data-style="3d">
+            <strong>3D Pixar / Disney</strong><span>Animação 3D cinematográfica</span>
+          </button>
+          <button type="button" class="style-btn" data-style="3d_sombrio">
+            <strong>3D Sombrio</strong><span>Coraline / Tim Burton Dark</span>
+          </button>
+          <button type="button" class="style-btn" data-style="terror_gotico">
+            <strong>Terror Gótico</strong><span>Dark Fantasy & névoa</span>
+          </button>
+          <button type="button" class="style-btn" data-style="noir">
+            <strong>Cinema Noir</strong><span>Mistério & thriller sombrio</span>
+          </button>
           <button type="button" class="style-btn" data-style="ilustracao">
-            <strong>Ilustração Bíblica</strong><span>Estilo pintado dourado (Gemini)</span>
+            <strong>Ilustração Pintada</strong><span>Estilo storybook dourado</span>
           </button>
           <button type="button" class="style-btn" data-style="realista">
             <strong>Cinema Realista</strong><span>Filme épico 65mm</span>
-          </button>
-          <button type="button" class="style-btn active" data-style="3d">
-            <strong>3D Pixar / Disney</strong><span>Animação 3D cinematográfica</span>
           </button>
           <button type="button" class="style-btn" data-style="pintura">
             <strong>Pintura Épica</strong><span>Óleo clássico dramático</span>
@@ -410,7 +471,7 @@ HTML_PAGE = """<!DOCTYPE html>
           <div>
             <label for="voice">Voz da narração</label>
             <select id="voice">
-              <option value="pt-BR-AntonioNeural">Antônio (Masculina Solene)</option>
+              <option value="pt-BR-AntonioNeural">Antônio (Masculina Grave/Solene)</option>
               <option value="pt-BR-FranciscaNeural">Francisca (Feminina Emotiva)</option>
               <option value="pt-BR-ThalitaMultilingualNeural">Thalita (Feminina Moderna)</option>
             </select>
@@ -425,20 +486,34 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
         </div>
 
-        <label for="shotsPerScene">Ritmo visual (imagens por vídeo)</label>
-        <select id="shotsPerScene">
-          <option value="2" selected>12 imagens — 2 por cena (Plano aberto + Close cinematográfico)</option>
-          <option value="1">6 imagens — 1 por cena (Geração 2x mais rápida)</option>
-        </select>
+        <div class="row">
+          <div>
+            <label for="shotsPerScene">Ritmo visual (imagens)</label>
+            <select id="shotsPerScene">
+              <option value="2" selected>12 imagens (2 por cena — Cinema)</option>
+              <option value="1">6 imagens (1 por cena — 2x mais rápido)</option>
+            </select>
+          </div>
+          <div>
+            <label for="musicMood">Clima da trilha sonora</label>
+            <select id="musicMood">
+              <option value="celestial">Celestial / Emotivo</option>
+              <option value="terror">Terror / Sombrio Profundo</option>
+              <option value="tensao">Suspense / Mistério</option>
+              <option value="calmo">Calmo / Autoajuda</option>
+              <option value="epico">Épico Cinematográfico</option>
+            </select>
+          </div>
+        </div>
 
         <label class="check">
           <input id="music" type="checkbox" checked />
-          <span>Incluir trilha sonora instrumental suave de fundo</span>
+          <span>Incluir trilha sonora instrumental de fundo</span>
         </label>
 
         <button id="goBtn" class="cta" onclick="startGeneration()">🎬 GERAR VÍDEO AGORA</button>
         <div class="bar-bg"><div class="bar-fill" id="bar"></div></div>
-        <div class="status" id="status">Pronto para gerar um novo vídeo bíblico.</div>
+        <div class="status" id="status">Pronto para gerar um novo vídeo.</div>
         <div class="err" id="errBox"></div>
         <div class="logs" id="logs">Aguardando comando...</div>
       </div>
@@ -482,8 +557,11 @@ HTML_PAGE = """<!DOCTYPE html>
           <div>
             <label for="pilotStyle">Estilo padrão</label>
             <select id="pilotStyle">
-              <option value="3d" selected>3D Pixar / Disney (Padrão)</option>
-              <option value="ilustracao">Ilustração Bíblica</option>
+              <option value="3d" selected>3D Pixar / Disney</option>
+              <option value="3d_sombrio">3D Sombrio (Coraline / Dark)</option>
+              <option value="terror_gotico">Terror Gótico / Dark Fantasy</option>
+              <option value="noir">Cinema Noir / Mistério</option>
+              <option value="ilustracao">Ilustração Pintada</option>
               <option value="realista">Cinema Realista</option>
               <option value="pintura">Pintura Épica</option>
             </select>
@@ -634,11 +712,14 @@ HTML_PAGE = """<!DOCTYPE html>
           <div>
             <label for="batchStyle">Estilo visual</label>
             <select id="batchStyle">
-              <option value="3d" selected>3D Pixar / Disney (Padrão)</option>
-              <option value="ilustracao">Ilustração Bíblica (Dourado)</option>
+              <option value="3d" selected>3D Pixar / Disney</option>
+              <option value="3d_sombrio">3D Sombrio (Coraline / Dark)</option>
+              <option value="terror_gotico">Terror Gótico / Dark Fantasy</option>
+              <option value="noir">Cinema Noir / Mistério</option>
+              <option value="ilustracao">Ilustração Pintada</option>
               <option value="realista">Cinema Realista</option>
               <option value="pintura">Pintura Épica</option>
-              <option value="alternar">✨ Alternar entre os 4 estilos</option>
+              <option value="alternar">✨ Alternar entre estilos</option>
             </select>
           </div>
           <div>
@@ -685,6 +766,128 @@ HTML_PAGE = """<!DOCTYPE html>
       <div id="batchDoneList" style="margin-top:12px;"></div>
     </div>
   </div>
+
+  <!-- ABA 5: PERFIS & NICHOS -->
+  <div id="tab-perfis" class="tab-pane">
+    <div class="grid-eq">
+      <div class="card">
+        <h2>🎭 Meus Canais / Perfis Isolados</h2>
+        <div style="font-size:12.5px;color:var(--muted);line-height:1.5;margin-bottom:12px;">
+          Cada perfil tem sua própria pasta de vídeos, histórico, agenda, piloto automático e contas YouTube/TikTok separadas.
+          Seu canal bíblico original continua 100% intacto!
+        </div>
+        <div id="profilesList"></div>
+      </div>
+
+      <div class="card">
+        <h2 id="profileFormTitle">➕ Criar Novo Perfil / Nicho</h2>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">Comece de um modelo pronto (ou crie totalmente livre):</div>
+        <div class="tpl-grid" id="nicheTemplateButtons"></div>
+
+        <input id="profId" type="hidden" value="" />
+        <div class="row">
+          <div>
+            <label for="profName">Nome do canal / marca d'água</label>
+            <input id="profName" type="text" placeholder="Ex: Contos Sombrios" />
+          </div>
+          <div>
+            <label for="profHandle">@Handle do canal (opcional)</label>
+            <input id="profHandle" type="text" placeholder="Ex: @contossombrios" />
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <label for="profNicheKey">Tipo de nicho</label>
+            <select id="profNicheKey">
+              <option value="terror">👻 Terror & Sombrio</option>
+              <option value="misterio">🕵️ Mistério & Histórias Reais</option>
+              <option value="autoajuda">🧠 Autoajuda & Estoicismo</option>
+              <option value="biblico">📖 Histórias Bíblicas</option>
+              <option value="livre">✨ Personalizado / Livre</option>
+            </select>
+          </div>
+          <div>
+            <label for="profEmoji">Ícone / Emoji</label>
+            <input id="profEmoji" type="text" value="👻" />
+          </div>
+        </div>
+
+        <label for="profNicheDesc">Diretrizes livres do nicho (o que a IA deve criar e como contar as histórias)</label>
+        <textarea id="profNicheDesc" rows="3" placeholder="Ex: Contos curtos de terror psicológico, lendas urbanas sombrias e reviravoltas de gelar a espinha..."></textarea>
+
+        <label for="profTone">Tom da narração</label>
+        <input id="profTone" type="text" placeholder="Ex: Narração sombria, tensa e hipnótica com pausas dramáticas." />
+
+        <div class="row">
+          <div>
+            <label for="profStyle">Estilo visual padrão</label>
+            <select id="profStyle">
+              <option value="3d">3D Pixar / Disney</option>
+              <option value="3d_sombrio">3D Sombrio (Coraline / Dark)</option>
+              <option value="terror_gotico">Terror Gótico / Dark Fantasy</option>
+              <option value="noir">Cinema Noir / Mistério</option>
+              <option value="ilustracao">Ilustração Pintada</option>
+              <option value="realista">Cinema Realista</option>
+              <option value="pintura">Pintura Épica</option>
+            </select>
+          </div>
+          <div>
+            <label for="profMood">Clima da trilha sonora</label>
+            <select id="profMood">
+              <option value="celestial">Celestial / Emotivo</option>
+              <option value="terror">Terror / Sombrio Profundo</option>
+              <option value="tensao">Suspense / Mistério</option>
+              <option value="calmo">Calmo / Autoajuda</option>
+              <option value="epico">Épico Cinematográfico</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <label for="profVoice">Voz padrão</label>
+            <select id="profVoice">
+              <option value="pt-BR-AntonioNeural">Antônio (Masculina Grave)</option>
+              <option value="pt-BR-FranciscaNeural">Francisca (Feminina Emotiva)</option>
+              <option value="pt-BR-ThalitaMultilingualNeural">Thalita (Feminina Moderna)</option>
+            </select>
+          </div>
+          <div>
+            <label for="profColor">Cor de destaque das legendas</label>
+            <input id="profColor" type="color" value="#FFD447" style="height:40px;padding:4px;" />
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <label for="profRate">Velocidade da voz (ex: -5% mais lenta)</label>
+            <input id="profRate" type="text" value="-2%" />
+          </div>
+          <div>
+            <label for="profPitch">Tom da voz (ex: -8Hz mais grave)</label>
+            <input id="profPitch" type="text" value="-4Hz" />
+          </div>
+        </div>
+
+        <label for="profHashtags">Hashtags padrão (separadas por espaço)</label>
+        <input id="profHashtags" type="text" placeholder="#terror #sombrio #suspense #shorts" />
+
+        <label for="profSeeds">Banco de temas próprios (opcional — 1 tema por linha; se vazio, a IA cria infinitos temas do nicho)</label>
+        <textarea id="profSeeds" rows="3" placeholder="Opcional: liste ideias específicas de histórias para este canal..."></textarea>
+
+        <label class="check">
+          <input id="profBadge" type="checkbox" />
+          <span>Mostrar selo/etiqueta no topo do vídeo (ex.: referência bíblica ou ano/local)</span>
+        </label>
+
+        <div style="display:flex;gap:8px;margin-top:12px;">
+          <button class="cta" style="margin-top:0;flex:1;" onclick="saveProfileForm()">💾 SALVAR PERFIL</button>
+          <button class="btn-sec" onclick="resetProfileForm()">Limpar</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -692,6 +895,202 @@ HTML_PAGE = """<!DOCTYPE html>
   let currentVideo = null;
   let allVideos = [];
   let polling = null;
+  let allProfiles = [];
+  let nicheTemplates = {};
+  let activeProfileId = localStorage.getItem("autovideo_profile_id") || "biblico";
+
+  function pq() {
+    return "profile=" + encodeURIComponent(activeProfileId || "biblico");
+  }
+
+  function getActiveProfileObj() {
+    return allProfiles.find(p => p.id === activeProfileId) || allProfiles[0] || null;
+  }
+
+  function selectVisualStyleButton(styleKey) {
+    const btns = document.querySelectorAll(".style-btn");
+    let matched = false;
+    btns.forEach(b => {
+      const isMatch = b.dataset.style === styleKey;
+      b.classList.toggle("active", isMatch);
+      if (isMatch) matched = true;
+    });
+    selectedStyle = matched ? styleKey : "3d";
+    if (!matched && btns.length) btns[0].classList.add("active");
+  }
+
+  function applyActiveProfileToUI() {
+    const prof = getActiveProfileObj();
+    if (!prof) return;
+    document.getElementById("activeProfileSummary").textContent =
+      `${prof.niche_key.toUpperCase()} · estilo: ${prof.default_style} · trilha: ${prof.music_mood}` +
+      (prof.handle ? ` · ${prof.handle}` : "");
+    document.getElementById("topicLabel").textContent =
+      `Tema / História para ${prof.emoji || "🎬"} ${prof.name} (deixe vazio para sortear uma inédita do nicho)`;
+    selectVisualStyleButton(prof.default_style || "3d");
+    const voiceEl = document.getElementById("voice");
+    if (voiceEl && prof.default_voice) voiceEl.value = prof.default_voice;
+    const moodEl = document.getElementById("musicMood");
+    if (moodEl && prof.music_mood) moodEl.value = prof.music_mood;
+    const batchStyleEl = document.getElementById("batchStyle");
+    if (batchStyleEl && prof.default_style) batchStyleEl.value = prof.default_style;
+  }
+
+  async function loadProfiles() {
+    const data = await (await fetch("/api/profiles")).json();
+    allProfiles = data.profiles || [];
+    nicheTemplates = data.templates || {};
+    if (!allProfiles.some(p => p.id === activeProfileId) && allProfiles.length) {
+      activeProfileId = allProfiles[0].id;
+    }
+    localStorage.setItem("autovideo_profile_id", activeProfileId);
+
+    const sel = document.getElementById("activeProfileSelect");
+    sel.innerHTML = allProfiles.map(p =>
+      `<option value="${p.id}" ${p.id === activeProfileId ? "selected" : ""}>${p.emoji || "🎬"} ${p.name} (${p.niche_key})</option>`
+    ).join("");
+    applyActiveProfileToUI();
+    renderProfilesTab();
+  }
+
+  async function switchProfile(pid) {
+    activeProfileId = pid || "biblico";
+    localStorage.setItem("autovideo_profile_id", activeProfileId);
+    currentVideo = null;
+    applyActiveProfileToUI();
+    await Promise.all([loadVideos(), loadAutopilot(), loadAgenda(), loadAccounts()]);
+    renderProfilesTab();
+  }
+
+  function openNewProfileForm() {
+    resetProfileForm();
+    applyNicheTemplate("terror");
+    openTab("perfis", document.querySelector('[data-tab="perfis"]'));
+  }
+
+  function applyNicheTemplate(nicheKey) {
+    const tpl = nicheTemplates[nicheKey];
+    if (!tpl) return;
+    document.getElementById("profNicheKey").value = nicheKey;
+    document.getElementById("profEmoji").value = tpl.emoji || "🎬";
+    document.getElementById("profNicheDesc").value = tpl.niche_description || "";
+    document.getElementById("profTone").value = tpl.tone_instructions || "";
+    document.getElementById("profStyle").value = tpl.default_style || "3d";
+    document.getElementById("profMood").value = tpl.music_mood || "epico";
+    document.getElementById("profVoice").value = tpl.default_voice || "pt-BR-AntonioNeural";
+    document.getElementById("profRate").value = tpl.tts_rate || "-2%";
+    document.getElementById("profPitch").value = tpl.tts_pitch || "-4Hz";
+    document.getElementById("profColor").value = tpl.caption_highlight_color || "#FFD447";
+    document.getElementById("profHashtags").value = (tpl.default_hashtags || []).join(" ");
+    document.getElementById("profBadge").checked = !!tpl.show_top_badge;
+  }
+
+  function resetProfileForm() {
+    document.getElementById("profId").value = "";
+    document.getElementById("profileFormTitle").textContent = "➕ Criar Novo Perfil / Nicho";
+    document.getElementById("profName").value = "";
+    document.getElementById("profHandle").value = "";
+    document.getElementById("profSeeds").value = "";
+  }
+
+  function editProfileInForm(pid) {
+    const p = allProfiles.find(x => x.id === pid);
+    if (!p) return;
+    document.getElementById("profId").value = p.id;
+    document.getElementById("profileFormTitle").textContent = `✏️ Editando: ${p.emoji || "🎬"} ${p.name}`;
+    document.getElementById("profName").value = p.name || "";
+    document.getElementById("profHandle").value = p.handle || "";
+    document.getElementById("profNicheKey").value = p.niche_key || "livre";
+    document.getElementById("profEmoji").value = p.emoji || "🎬";
+    document.getElementById("profNicheDesc").value = p.niche_description || "";
+    document.getElementById("profTone").value = p.tone_instructions || "";
+    document.getElementById("profStyle").value = p.default_style || "3d";
+    document.getElementById("profMood").value = p.music_mood || "celestial";
+    document.getElementById("profVoice").value = p.default_voice || "pt-BR-AntonioNeural";
+    document.getElementById("profRate").value = p.tts_rate || "-2%";
+    document.getElementById("profPitch").value = p.tts_pitch || "-4Hz";
+    document.getElementById("profColor").value = p.caption_highlight_color || "#FFD447";
+    document.getElementById("profHashtags").value = (p.default_hashtags || []).join(" ");
+    document.getElementById("profSeeds").value = (p.seed_topics || []).join("\\n");
+    document.getElementById("profBadge").checked = !!p.show_top_badge;
+  }
+
+  async function saveProfileForm() {
+    const existingId = document.getElementById("profId").value.trim();
+    const payload = {
+      id: existingId || undefined,
+      name: document.getElementById("profName").value.trim(),
+      handle: document.getElementById("profHandle").value.trim(),
+      niche_key: document.getElementById("profNicheKey").value,
+      emoji: document.getElementById("profEmoji").value.trim() || "🎬",
+      niche_description: document.getElementById("profNicheDesc").value.trim(),
+      tone_instructions: document.getElementById("profTone").value.trim(),
+      default_style: document.getElementById("profStyle").value,
+      music_mood: document.getElementById("profMood").value,
+      default_voice: document.getElementById("profVoice").value,
+      tts_rate: document.getElementById("profRate").value.trim() || "-2%",
+      tts_pitch: document.getElementById("profPitch").value.trim() || "-4Hz",
+      caption_highlight_color: document.getElementById("profColor").value,
+      default_hashtags: document.getElementById("profHashtags").value.trim(),
+      seed_topics: document.getElementById("profSeeds").value,
+      show_top_badge: document.getElementById("profBadge").checked
+    };
+    if (!payload.name) { alert("Informe o nome do canal/perfil."); return; }
+
+    const endpoint = existingId ? "/api/profiles/update" : "/api/profiles/create";
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || "Erro ao salvar perfil."); return; }
+    await loadProfiles();
+    await switchProfile(data.id);
+    resetProfileForm();
+    alert(`Perfil "${data.name}" salvo e ativado!`);
+  }
+
+  async function removeProfile(pid, name) {
+    if (!confirm(`Remover o perfil "${name}" da lista? (Os vídeos já gerados ficam seguros na pasta profiles/${pid}.)`)) return;
+    const res = await fetch("/api/profiles/delete", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({id: pid})
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || "Não foi possível excluir."); return; }
+    if (activeProfileId === pid) activeProfileId = "biblico";
+    await loadProfiles();
+    await switchProfile(activeProfileId);
+  }
+
+  function renderProfilesTab() {
+    const tplBox = document.getElementById("nicheTemplateButtons");
+    if (tplBox && nicheTemplates) {
+      tplBox.innerHTML = Object.entries(nicheTemplates).map(([k, t]) =>
+        `<button type="button" class="tpl-btn" onclick="applyNicheTemplate('${k}')"><strong>${t.emoji} ${t.label}</strong><div style="font-size:11px;color:var(--muted);margin-top:2px;">${t.default_style} · ${t.music_mood}</div></button>`
+      ).join("");
+    }
+    const listBox = document.getElementById("profilesList");
+    if (!listBox) return;
+    listBox.innerHTML = allProfiles.map(p => {
+      const isAct = p.id === activeProfileId;
+      return `
+        <div class="list-item" style="${isAct ? 'border-color:var(--gold);background:#201a10;' : ''}">
+          <div style="flex:1;min-width:200px;">
+            <div><strong>${p.emoji || "🎬"} ${p.name}</strong> ${isAct ? '<span class="badge b-ok">Ativo</span>' : ''} <span class="badge">${p.niche_key}</span></div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${p.handle || "sem @handle"} · estilo: ${p.default_style} · trilha: ${p.music_mood}</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${isAct ? '' : `<button class="btn-sec" onclick="switchProfile('${p.id}')">Usar</button>`}
+            <button class="btn-sec" onclick="editProfileInForm('${p.id}')">✏️</button>
+            ${p.id === 'biblico' ? '' : `<button class="btn-sec btn-danger" onclick='removeProfile(${JSON.stringify(p.id)}, ${JSON.stringify(p.name)})'>🗑️</button>`}
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
 
   function openTab(name, btn) {
     document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
@@ -701,6 +1100,7 @@ HTML_PAGE = """<!DOCTYPE html>
     if (name === "lote") { loadFooocusConfig(); pollBatchStatus(); }
     if (name === "agenda") { loadAutopilot(); loadAgenda(); }
     if (name === "contas") { loadAccounts(); }
+    if (name === "perfis") { renderProfilesTab(); }
   }
 
   document.querySelectorAll(".style-btn").forEach(btn => {
@@ -721,11 +1121,11 @@ HTML_PAGE = """<!DOCTYPE html>
   }
 
   async function loadVideos() {
-    const res = await fetch("/api/videos");
+    const res = await fetch("/api/videos?" + pq());
     allVideos = await res.json();
     const box = document.getElementById("historyList");
     const sel = document.getElementById("schedFolder");
-    sel.innerHTML = '<option value="">✨ Gerar história bíblica nova automaticamente na hora</option>' +
+    sel.innerHTML = '<option value="">✨ Gerar história inédita deste nicho automaticamente na hora</option>' +
       allVideos.map(v => `<option value="${v.folder}">${v.title} (${v.folder})</option>`).join("");
 
     if (!allVideos.length) {
@@ -768,7 +1168,7 @@ HTML_PAGE = """<!DOCTYPE html>
     const res = await fetch("/api/videos/delete", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({folder})
+      body: JSON.stringify({folder, profile_id: activeProfileId})
     });
     const data = await res.json();
     if (!res.ok) {
@@ -784,7 +1184,7 @@ HTML_PAGE = """<!DOCTYPE html>
     const d = new Date(Date.now() + 30 * 60000);
     const localIso = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     document.getElementById("schedDate").value = localIso;
-    openTab("agenda", document.querySelectorAll(".tab-btn")[1]);
+    openTab("agenda", document.querySelector('[data-tab="agenda"]'));
   }
 
   async function copyCaptionCurrent() {
@@ -800,7 +1200,7 @@ HTML_PAGE = """<!DOCTYPE html>
     await fetch("/api/open-folder", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({folder: currentVideo.folder})
+      body: JSON.stringify({folder: currentVideo.folder, profile_id: activeProfileId})
     });
     window.open("https://studio.kwai.com/", "_blank");
     alert("Legenda + hashtags copiadas! A pasta do vídeo e o Kwai Studio foram abertos.");
@@ -811,7 +1211,7 @@ HTML_PAGE = """<!DOCTYPE html>
     await fetch("/api/open-folder", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({folder: currentVideo.folder})
+      body: JSON.stringify({folder: currentVideo.folder, profile_id: activeProfileId})
     });
   }
 
@@ -823,11 +1223,14 @@ HTML_PAGE = """<!DOCTYPE html>
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
+        profile_id: activeProfileId,
         topic: document.getElementById("topic").value.trim(),
+        source_text: document.getElementById("sourceText").value.trim(),
         style: selectedStyle,
         voice: document.getElementById("voice").value,
         duration: parseInt(document.getElementById("duration").value, 10),
         visual_shots_per_scene: parseInt(document.getElementById("shotsPerScene").value, 10) || 2,
+        music_mood: document.getElementById("musicMood").value,
         music: document.getElementById("music").checked
       })
     });
@@ -867,11 +1270,11 @@ HTML_PAGE = """<!DOCTYPE html>
 
   // --- AGENDA & PILOTO AUTOMÁTICO ---
   async function loadAutopilot() {
-    const cfg = await (await fetch("/api/autopilot")).json();
+    const cfg = await (await fetch("/api/autopilot?" + pq())).json();
     document.getElementById("pilotEnabled").checked = !!cfg.enabled;
     document.getElementById("pilotLabel").textContent = "Piloto Automático: " + (cfg.enabled ? "LIGADO ✅" : "DESLIGADO");
     document.getElementById("pilotTimes").value = (cfg.daily_times || ["12:00", "19:00"]).join(", ");
-    document.getElementById("pilotStyle").value = cfg.style || "ilustracao";
+    document.getElementById("pilotStyle").value = cfg.style || "3d";
     document.getElementById("pilotLead").value = cfg.lead_minutes || 18;
     const plats = cfg.platforms || [];
     document.getElementById("pilotYt").checked = plats.includes("youtube");
@@ -888,6 +1291,7 @@ HTML_PAGE = """<!DOCTYPE html>
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
+        profile_id: activeProfileId,
         enabled: document.getElementById("pilotEnabled").checked,
         daily_times: document.getElementById("pilotTimes").value,
         style: document.getElementById("pilotStyle").value,
@@ -898,7 +1302,7 @@ HTML_PAGE = """<!DOCTYPE html>
     if (res.ok) {
       await loadAutopilot();
       await loadAgenda();
-      alert("Configurações do Piloto Automático salvas!");
+      alert("Configurações do Piloto Automático salvas para este perfil!");
     }
   }
 
@@ -915,6 +1319,7 @@ HTML_PAGE = """<!DOCTYPE html>
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
+        profile_id: activeProfileId,
         folder: document.getElementById("schedFolder").value || null,
         scheduled_at: dt,
         platforms
@@ -925,7 +1330,7 @@ HTML_PAGE = """<!DOCTYPE html>
   }
 
   async function loadAgenda() {
-    const items = await (await fetch("/api/agenda")).json();
+    const items = await (await fetch("/api/agenda?" + pq())).json();
     const box = document.getElementById("agendaList");
     if (!items.length) {
       box.innerHTML = '<div style="font-size:13px;color:var(--muted);">Nenhum vídeo agendado ainda. Ligue o Piloto Automático ou agende manualmente acima.</div>';
@@ -982,7 +1387,7 @@ HTML_PAGE = """<!DOCTYPE html>
     await fetch("/api/agenda/publish-now", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({id})
+      body: JSON.stringify({id, profile_id: activeProfileId})
     });
     setTimeout(loadAgenda, 1200);
   }
@@ -991,19 +1396,19 @@ HTML_PAGE = """<!DOCTYPE html>
     await fetch("/api/agenda/delete", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({id})
+      body: JSON.stringify({id, profile_id: activeProfileId})
     });
     loadAgenda();
   }
 
   // --- CONTAS ---
   async function loadAccounts() {
-    const data = await (await fetch("/api/accounts")).json();
+    const data = await (await fetch("/api/accounts?" + pq())).json();
     const yt = data.youtube || {};
     document.getElementById("ytStatus").innerHTML = yt.connected
       ? `<span class="badge b-ok">Conectado: ${yt.channel_title || "YouTube"}</span>`
       : (yt.has_client_secret
-          ? `<span class="badge b-warn">Pronto para conectar (clique abaixo)</span>`
+          ? `<span class="badge b-warn">Pronto para conectar neste perfil (clique abaixo)</span>`
           : `<span class="badge b-err">Falta credentials/youtube_client_secret.json</span>`);
 
     const tt = data.tiktok || {};
@@ -1015,7 +1420,11 @@ HTML_PAGE = """<!DOCTYPE html>
   }
 
   async function connectYouTube() {
-    const res = await fetch("/api/accounts/youtube/connect", {method: "POST"});
+    const res = await fetch("/api/accounts/youtube/connect", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({profile_id: activeProfileId})
+    });
     const data = await res.json();
     if (!res.ok) { alert(data.error || "Erro ao conectar YouTube"); return; }
     alert("YouTube conectado: " + (data.channel_title || "OK"));
@@ -1023,12 +1432,16 @@ HTML_PAGE = """<!DOCTYPE html>
   }
 
   async function disconnectYouTube() {
-    await fetch("/api/accounts/youtube/disconnect", {method: "POST"});
+    await fetch("/api/accounts/youtube/disconnect", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({profile_id: activeProfileId})
+    });
     loadAccounts();
   }
 
   async function connectTikTok() {
-    const res = await fetch("/api/accounts/tiktok/auth-url");
+    const res = await fetch("/api/accounts/tiktok/auth-url?" + pq());
     const data = await res.json();
     if (!res.ok) { alert(data.error || "Erro ao iniciar login TikTok"); return; }
     window.open(data.url, "_blank");
@@ -1040,7 +1453,7 @@ HTML_PAGE = """<!DOCTYPE html>
     const res = await fetch("/api/accounts/tiktok/complete-url", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({url: val})
+      body: JSON.stringify({url: val, profile_id: activeProfileId})
     });
     const data = await res.json();
     if (!res.ok) { alert(data.error || "Erro ao concluir conexão TikTok"); return; }
@@ -1050,7 +1463,11 @@ HTML_PAGE = """<!DOCTYPE html>
   }
 
   async function disconnectTikTok() {
-    await fetch("/api/accounts/tiktok/disconnect", {method: "POST"});
+    await fetch("/api/accounts/tiktok/disconnect", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({profile_id: activeProfileId})
+    });
     loadAccounts();
   }
 
@@ -1147,6 +1564,7 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     const payload = {
+      profile_id: activeProfileId,
       start_date: document.getElementById("batchStartDate").value,
       days: parseInt(document.getElementById("batchDays").value, 10) || 7,
       daily_times: document.getElementById("batchTimes").value,
@@ -1205,16 +1623,18 @@ HTML_PAGE = """<!DOCTYPE html>
     wasBatchRunning = !!st.running;
   }
 
-  // Inicialização + atualização contínua (detecta automaticamente Piloto Automático e Lote Semanal!)
+  // Inicialização + atualização contínua (detecta automaticamente Perfis, Piloto e Lote Semanal!)
   const defDt = new Date(Date.now() + 60 * 60000);
   document.getElementById("schedDate").value = new Date(defDt.getTime() - defDt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const tomorrow = new Date(Date.now() + 24 * 3600000);
   document.getElementById("batchStartDate").value = new Date(tomorrow.getTime() - tomorrow.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-  loadVideos();
-  loadFooocusConfig();
-  pollStatus();
-  pollBatchStatus();
-  loadAccounts();
+  loadProfiles().then(() => {
+    loadVideos();
+    loadFooocusConfig();
+    pollStatus();
+    pollBatchStatus();
+    loadAccounts();
+  });
   setInterval(() => { pollStatus(); pollBatchStatus(); }, 2500);
 </script>
 </body>
@@ -1287,9 +1707,21 @@ class StudioHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        profile_id = (qs.get("profile") or [DEFAULT_PROFILE_ID])[0].strip() or DEFAULT_PROFILE_ID
 
         if path in ("/", "/index.html"):
             self._send_html(HTML_PAGE)
+            return
+
+        if path == "/api/profiles":
+            self._send_json(
+                {
+                    "profiles": [p.to_dict() for p in list_profiles()],
+                    "templates": NICHE_TEMPLATES,
+                    "music_moods": MUSIC_MOODS,
+                }
+            )
             return
 
         if path == "/api/status":
@@ -1297,14 +1729,17 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/videos":
-            self._send_json(_list_recent_videos())
+            self._send_json(_list_recent_videos(profile_id=profile_id))
             return
 
         if path == "/api/accounts":
+            prof = get_profile(profile_id)
             self._send_json(
                 {
-                    "youtube": get_youtube_status(),
-                    "tiktok": get_tiktok_status(),
+                    "profile_id": prof.id,
+                    "profile_name": prof.name,
+                    "youtube": get_youtube_status(credentials_dir=prof.credentials_dir),
+                    "tiktok": get_tiktok_status(credentials_dir=prof.credentials_dir),
                     "kwai": {"studio_url": KWAI_STUDIO_URL},
                 }
             )
@@ -1312,13 +1747,13 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/accounts/tiktok/auth-url":
             try:
-                self._send_json({"url": build_tiktok_auth_url()})
+                prof = get_profile(profile_id)
+                self._send_json({"url": build_tiktok_auth_url(credentials_dir=prof.credentials_dir)})
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=400)
             return
 
         if path == "/oauth/tiktok/callback":
-            qs = urllib.parse.parse_qs(parsed.query)
             code = (qs.get("code") or [""])[0]
             state = (qs.get("state") or [""])[0]
             err = (qs.get("error_description") or qs.get("error") or [""])[0]
@@ -1329,23 +1764,24 @@ class StudioHandler(BaseHTTPRequestHandler):
                 )
                 return
             try:
-                info = complete_tiktok_oauth(code, state)
+                prof = get_profile(profile_id)
+                info = complete_tiktok_oauth(code, state, credentials_dir=prof.credentials_dir)
                 self._send_html(
                     f"<body style='font-family:sans-serif;background:#12100e;color:#f5f1eb;padding:32px'>"
                     f"<h2 style='color:#ffd447'>TikTok conectado com sucesso!</h2>"
                     f"<p>Conta: <strong>{info.get('display_name', 'TikTok')}</strong></p>"
-                    f"<p>Você já pode fechar esta aba e voltar ao AutoVideo Bíblico AI.</p></body>"
+                    f"<p>Você já pode fechar esta aba e voltar ao AutoVideo AI Studio.</p></body>"
                 )
             except Exception as exc:
                 self._send_html(f"<h2>Falha ao concluir login TikTok</h2><p>{exc}</p>", status=500)
             return
 
         if path == "/api/agenda":
-            self._send_json(list_agenda())
+            self._send_json(list_agenda(profile_id=profile_id))
             return
 
         if path == "/api/autopilot":
-            self._send_json(get_autopilot_config())
+            self._send_json(get_autopilot_config(profile_id=profile_id))
             return
 
         if path == "/api/fooocus":
@@ -1360,6 +1796,21 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/batch/status":
             self._send_json(BATCH_JOB.snapshot())
+            return
+
+        if path.startswith("/profile-output/"):
+            rest = path[len("/profile-output/") :]
+            parts = rest.split("/", 1)
+            if len(parts) == 2:
+                pid = urllib.parse.unquote(parts[0])
+                rel = urllib.parse.unquote(parts[1])
+                prof = get_profile(pid)
+                out_root = prof.output_dir.resolve()
+                candidate = (out_root / rel).resolve()
+                if str(candidate).startswith(str(out_root)) and candidate.suffix.lower() == ".mp4":
+                    self._serve_video_file(candidate)
+                    return
+            self.send_error(HTTPStatus.NOT_FOUND)
             return
 
         if path.startswith("/output/"):
@@ -1381,8 +1832,40 @@ class StudioHandler(BaseHTTPRequestHandler):
         except Exception:
             payload = {}
 
+        profile_id = str(payload.get("profile_id") or DEFAULT_PROFILE_ID).strip() or DEFAULT_PROFILE_ID
+
+        if self.path == "/api/profiles/create":
+            try:
+                created = create_profile(payload)
+                self._send_json(created.to_dict())
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/profiles/update":
+            try:
+                pid = str(payload.get("id") or profile_id).strip()
+                updated = update_profile(pid, payload)
+                self._send_json(updated.to_dict())
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/profiles/delete":
+            try:
+                pid = str(payload.get("id") or "").strip()
+                ok = delete_profile(pid)
+                self._send_json({"ok": ok})
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
         if self.path == "/api/generate":
-            topic_label = payload.get("topic") or "História bíblica inédita (sorteada)"
+            prof = get_profile(profile_id)
+            has_source = bool(str(payload.get("source_text") or "").strip())
+            topic_label = payload.get("topic") or (
+                f"Resumo de história ({prof.name})" if has_source else f"História inédita ({prof.name})"
+            )
             if not JOB.start(topic_label):
                 self._send_json({"error": "Já existe uma geração em andamento."}, status=409)
                 return
@@ -1392,24 +1875,26 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/open-folder":
             folder = str(payload.get("folder") or "").strip()
-            target = (OUTPUT_DIR / folder / "video_final.mp4").resolve()
-            if os.name == "nt" and target.exists() and str(target).startswith(str(OUTPUT_DIR.resolve())):
+            prof = get_profile(profile_id)
+            out_root = prof.output_dir.resolve()
+            target = (out_root / folder / "video_final.mp4").resolve()
+            if os.name == "nt" and target.exists() and str(target).startswith(str(out_root)):
                 subprocess.Popen(["explorer", f"/select,{target}"])
             self._send_json({"ok": True})
             return
 
         if self.path == "/api/videos/delete":
             try:
-                res = _delete_video_folder(str(payload.get("folder") or ""))
+                res = _delete_video_folder(str(payload.get("folder") or ""), profile_id=profile_id)
                 self._send_json(res)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=400)
             return
 
         if self.path == "/api/autopilot":
-            cfg = save_autopilot_config(payload)
+            cfg = save_autopilot_config(payload, profile_id=profile_id)
             if cfg.get("enabled"):
-                ensure_autopilot_slots()
+                ensure_autopilot_slots(profile_id=profile_id)
             self._send_json(cfg)
             return
 
@@ -1421,6 +1906,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     folder=payload.get("folder") or None,
                     topic=payload.get("topic") or None,
                     source="manual",
+                    profile_id=profile_id,
                 )
                 self._send_json(item)
             except Exception as exc:
@@ -1428,7 +1914,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/agenda/delete":
-            ok = delete_schedule_item(str(payload.get("id") or ""))
+            ok = delete_schedule_item(str(payload.get("id") or ""), profile_id=profile_id)
             self._send_json({"ok": ok})
             return
 
@@ -1442,6 +1928,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "on_log": JOB.log_only,
                     "on_progress": JOB.progress,
                     "on_state_change": JOB.set_external_running,
+                    "profile_id": profile_id,
                 },
                 daemon=True,
             ).start()
@@ -1450,27 +1937,33 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/accounts/youtube/connect":
             try:
-                info = authorize_youtube()
+                prof = get_profile(profile_id)
+                info = authorize_youtube(credentials_dir=prof.credentials_dir)
                 self._send_json(info)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=400)
             return
 
         if self.path == "/api/accounts/youtube/disconnect":
-            disconnect_youtube()
+            prof = get_profile(profile_id)
+            disconnect_youtube(credentials_dir=prof.credentials_dir)
             self._send_json({"ok": True})
             return
 
         if self.path == "/api/accounts/tiktok/complete-url":
             try:
-                info = complete_tiktok_oauth_from_url(str(payload.get("url") or ""))
+                prof = get_profile(profile_id)
+                info = complete_tiktok_oauth_from_url(
+                    str(payload.get("url") or ""), credentials_dir=prof.credentials_dir
+                )
                 self._send_json({"ok": True, "display_name": info.get("display_name", "Conta TikTok")})
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=400)
             return
 
         if self.path == "/api/accounts/tiktok/disconnect":
-            disconnect_tiktok()
+            prof = get_profile(profile_id)
+            disconnect_tiktok(credentials_dir=prof.credentials_dir)
             self._send_json({"ok": True})
             return
 

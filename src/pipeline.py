@@ -144,6 +144,7 @@ def prepare_video_project(
     force: bool = False,
     excluded_topics: list[str] | None = None,
     on_progress: ProgressCallback | None = None,
+    source_text: str | None = None,
 ) -> tuple[VideoScript, str, Path]:
     """Etapa 1 retomável: garante script.json na pasta determinística.
 
@@ -175,24 +176,31 @@ def prepare_video_project(
             return existing, "existing", script_json_path
 
     history_path = config.output_dir / "historico.json"
+    clean_source = (source_text or "").strip()
     clean_topic = (topic or "").strip()
     if not clean_topic:
-        clean_topic = (
-            "Benaia enfrentando um leão dentro de uma cova em um dia de neve (2 Samuel 23:20)"
-            if (demo or offline)
-            else pick_next_biblical_topic(
-                history_path, config=config, excluded_topics=excluded_topics
+        if clean_source:
+            first_line = clean_source.splitlines()[0].strip()
+            clean_topic = first_line[:90] if first_line else "Resumo de História"
+        else:
+            clean_topic = (
+                "Benaia enfrentando um leão dentro de uma cova em um dia de neve (2 Samuel 23:20)"
+                if (demo or offline)
+                else pick_next_biblical_topic(
+                    history_path, config=config, excluded_topics=excluded_topics
+                )
             )
-        )
 
-    emit(5, f"Iniciando história: {clean_topic} (estilo: {style_preset.label})")
-    emit(10, "1/4 Escrevendo roteiro bíblico em 6 cenas com IA...")
+    mode_label = "Resumindo história enviada" if clean_source else f"Iniciando história: {clean_topic}"
+    emit(5, f"{mode_label} (estilo: {style_preset.label})")
+    emit(10, "1/4 Escrevendo roteiro cinematográfico em 6 cenas com IA...")
     update_state(project_dir, "script", "running", topic=clean_topic)
     try:
         script, llm_used = generate_script(
             topic=clean_topic,
             config=config,
             demo=(demo or offline),
+            source_text=clean_source or None,
         )
     except Exception as exc:
         update_state(project_dir, "script", "failed", topic=clean_topic, error=str(exc)[:300])
@@ -226,6 +234,7 @@ def run_video_pipeline(
     force_script: bool | None = None,
     visual_mode: str = "cascade",
     excluded_topics: list[str] | None = None,
+    source_text: str | None = None,
 ) -> PipelineResult:
     """Pipeline retomável: roteiro -> voz -> imagens -> render.
 
@@ -249,7 +258,9 @@ def run_video_pipeline(
         # Comportamento antigo: pasta nova por execução. O tópico é resolvido
         # dentro de prepare_video_project; para o nome da pasta usamos o tópico
         # informado ou um rótulo genérico quando ele será sorteado.
-        label = (topic or "").strip() or "historia-biblica"
+        label = (topic or "").strip() or (
+            (source_text or "").strip().splitlines()[0][:40] if (source_text or "").strip() else "historia"
+        )
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         project_dir = config.output_dir / f"{timestamp}_{_slugify(label)}"
     project_dir = Path(project_dir)
@@ -264,6 +275,7 @@ def run_video_pipeline(
         force=force if force_script is None else force_script,
         excluded_topics=excluded_topics,
         on_progress=on_progress,
+        source_text=source_text,
     )
     clean_topic = script.topic or (topic or "").strip()
 
@@ -353,7 +365,7 @@ def run_video_pipeline(
 
     # 3. Imagens: 6 cenas x VISUAL_SHOTS_PER_SCENE (padrão 2 = 12 imagens)
     shots_total = len(script.scenes) * max(1, int(config.visual_shots_per_scene or 2))
-    emit(45, f"3/4 Preparando {shots_total} imagens bíblicas (9:16)...")
+    emit(45, f"3/4 Preparando {shots_total} imagens cinematográficas (9:16)...")
     update_state(project_dir, "visuals", "running", expected=shots_total, mode=visual_mode)
     done_counter = {"n": 0}
 

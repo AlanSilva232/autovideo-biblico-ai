@@ -16,32 +16,42 @@ CLIENT_SECRET_PATH = CREDENTIALS_DIR / "youtube_client_secret.json"
 TOKEN_PATH = CREDENTIALS_DIR / "youtube_token.json"
 
 
-def _load_credentials():
+def _resolve_yt_paths(credentials_dir: Path | None = None) -> tuple[Path, Path, Path, Path]:
+    cdir = Path(credentials_dir) if credentials_dir is not None else CREDENTIALS_DIR
+    secret = cdir / "youtube_client_secret.json"
+    if not secret.exists() and CLIENT_SECRET_PATH.exists():
+        secret = CLIENT_SECRET_PATH
+    token = cdir / "youtube_token.json"
+    meta = cdir / "youtube_channel.json"
+    return cdir, secret, token, meta
+
+
+def _load_credentials(credentials_dir: Path | None = None):
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
 
-    if not TOKEN_PATH.exists():
+    _cdir, _secret, token_path, _meta = _resolve_yt_paths(credentials_dir)
+    if not token_path.exists():
         return None
-    creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), YOUTUBE_SCOPES)
+    creds = Credentials.from_authorized_user_file(str(token_path), YOUTUBE_SCOPES)
     if creds and creds.expired and creds.refresh_token:
         creds.refresh(Request())
-        TOKEN_PATH.write_text(creds.to_json(), encoding="utf-8")
+        token_path.write_text(creds.to_json(), encoding="utf-8")
     return creds
 
 
-def get_youtube_status() -> dict[str, Any]:
-    has_secret = CLIENT_SECRET_PATH.exists()
+def get_youtube_status(credentials_dir: Path | None = None) -> dict[str, Any]:
+    _cdir, secret_path, token_path, meta_file = _resolve_yt_paths(credentials_dir)
+    has_secret = secret_path.exists()
     connected = False
     channel_title = ""
     error = ""
 
-    if TOKEN_PATH.exists():
+    if token_path.exists():
         try:
-            creds = _load_credentials()
+            creds = _load_credentials(credentials_dir)
             if creds and creds.valid:
                 connected = True
-                # Tenta ler o nome do canal em cache local ou via API leve
-                meta_file = CREDENTIALS_DIR / "youtube_channel.json"
                 if meta_file.exists():
                     channel_title = json.loads(meta_file.read_text(encoding="utf-8")).get("title", "")
         except Exception as exc:
@@ -51,32 +61,33 @@ def get_youtube_status() -> dict[str, Any]:
         "has_client_secret": has_secret,
         "connected": connected,
         "channel_title": channel_title,
-        "client_secret_path": str(CLIENT_SECRET_PATH.resolve()),
+        "client_secret_path": str(secret_path.resolve()),
         "error": error,
     }
 
 
-def authorize_youtube() -> dict[str, Any]:
-    """Abre o fluxo oficial OAuth2 do Google no navegador e salva o token localmente."""
-    if not CLIENT_SECRET_PATH.exists():
+def authorize_youtube(credentials_dir: Path | None = None) -> dict[str, Any]:
+    """Abre o fluxo oficial OAuth2 do Google no navegador e salva o token localmente para este perfil."""
+    cdir, secret_path, token_path, meta_file = _resolve_yt_paths(credentials_dir)
+    if not secret_path.exists():
         raise FileNotFoundError(
-            f"Arquivo '{CLIENT_SECRET_PATH}' não encontrado. "
-            "Baixe o JSON de credenciais OAuth (App para computador) no Google Cloud Console e salve nessa pasta."
+            f"Arquivo '{secret_path}' não encontrado. "
+            "Baixe o JSON de credenciais OAuth (App para computador) no Google Cloud Console e salve em credentials/youtube_client_secret.json."
         )
 
     from google_auth_oauthlib.flow import InstalledAppFlow
     from googleapiclient.discovery import build
 
-    CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
-    flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT_SECRET_PATH), YOUTUBE_SCOPES)
+    cdir.mkdir(parents=True, exist_ok=True)
+    flow = InstalledAppFlow.from_client_secrets_file(str(secret_path), YOUTUBE_SCOPES)
     # "select_account consent" obriga o Google a exibir o seletor de Conta de Marca / Canal do YouTube!
     creds = flow.run_local_server(
         port=0,
         prompt="select_account consent",
         authorization_prompt_message="Abrindo login oficial do YouTube no navegador...",
-        success_message="YouTube conectado com sucesso! Você já pode fechar esta aba e voltar ao AutoVideo Bíblico AI.",
+        success_message="YouTube conectado com sucesso! Você já pode fechar esta aba e voltar ao AutoVideo AI Studio.",
     )
-    TOKEN_PATH.write_text(creds.to_json(), encoding="utf-8")
+    token_path.write_text(creds.to_json(), encoding="utf-8")
 
     channel_title = ""
     check_error = ""
@@ -90,24 +101,25 @@ def authorize_youtube() -> dict[str, Any]:
         check_error = str(exc)
 
     if not channel_title:
-        if TOKEN_PATH.exists():
-            TOKEN_PATH.unlink()
+        if token_path.exists():
+            token_path.unlink()
         extra = f" (Detalhe: {check_error[:180]})" if check_error else ""
         raise RuntimeError(
-            "A conta escolhida no login não tinha o canal do YouTube vinculado (youtubeSignupRequired). "
-            "Na tela do Google, após escolher seu e-mail, selecione o canal 'contosreligiosos254' (Conta de Marca) "
+            "A conta escolhida no login não tinha um canal do YouTube vinculado (youtubeSignupRequired). "
+            "Na tela do Google, após escolher seu e-mail, selecione o canal / Conta de Marca desejado "
             f"e tente novamente.{extra}"
         )
 
-    (CREDENTIALS_DIR / "youtube_channel.json").write_text(
+    meta_file.write_text(
         json.dumps({"title": channel_title}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     return {"connected": True, "channel_title": channel_title}
 
 
-def disconnect_youtube() -> None:
-    for p in (TOKEN_PATH, CREDENTIALS_DIR / "youtube_channel.json"):
+def disconnect_youtube(credentials_dir: Path | None = None) -> None:
+    _cdir, _secret, token_path, meta_file = _resolve_yt_paths(credentials_dir)
+    for p in (token_path, meta_file):
         if p.exists():
             p.unlink()
 
@@ -119,7 +131,8 @@ def upload_to_youtube(
     hashtags: list[str] | None = None,
     publish_at_utc: datetime | None = None,
     privacy_status: str = "public",
-    category_id: str = "22",  # People & Blogs (padrão amplamente usado em Shorts bíblicos)
+    category_id: str = "22",
+    credentials_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
     Faz upload oficial via YouTube Data API v3.
@@ -129,7 +142,7 @@ def upload_to_youtube(
     if not video_path.exists():
         raise FileNotFoundError(f"Arquivo de vídeo não encontrado: {video_path}")
 
-    creds = _load_credentials()
+    creds = _load_credentials(credentials_dir)
     if not creds or not creds.valid:
         raise RuntimeError(
             "Conta do YouTube não conectada. Abra o painel Web (aba Contas Conectadas) e clique em 'Conectar YouTube'."

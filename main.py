@@ -30,9 +30,22 @@ def parse_args() -> argparse.Namespace:
         help="História ou passagem bíblica (ex: 'Davi e o gigante Golias', 'Moisés abrindo o Mar Vermelho').",
     )
     parser.add_argument(
+        "--profile",
+        help="ID do perfil/nicho criado no painel Web (ex: biblico, terror_sombrio, autoajuda).",
+    )
+    parser.add_argument(
+        "--source-file",
+        help="Caminho de um arquivo .txt com uma história/resumo para adaptar em vídeo.",
+    )
+    parser.add_argument(
+        "--music-mood",
+        choices=["celestial", "terror", "tensao", "calmo", "epico"],
+        help="Clima da trilha sonora gerada (padrão herdado do perfil).",
+    )
+    parser.add_argument(
         "--style",
         choices=list(VISUAL_STYLES.keys()),
-        help="Estilo visual: ilustracao (padrão estilo Gemini), realista, 3d ou pintura.",
+        help="Estilo visual: 3d, 3d_sombrio, terror_gotico, noir, ilustracao, realista ou pintura.",
     )
     parser.add_argument(
         "--random",
@@ -142,6 +155,10 @@ def _reveal_in_explorer(video_path: str) -> None:
 def main() -> int:
     args = parse_args()
     config = AppConfig.from_env()
+    if args.profile:
+        from src.profiles import get_profile
+
+        get_profile(args.profile).apply_to_config(config)
 
     if args.llm:
         config.llm_provider = args.llm
@@ -149,6 +166,8 @@ def main() -> int:
         config.visual_provider = args.visual
     if args.style:
         config.visual_style = args.style
+    if args.music_mood:
+        config.music_mood = args.music_mood
     if args.voice:
         config.tts_voice = args.voice
     if args.duration:
@@ -157,6 +176,10 @@ def main() -> int:
         config.music_enabled = False
     if args.visual_shots:
         config.visual_shots_per_scene = args.visual_shots
+
+    source_text = None
+    if args.source_file:
+        source_text = Path(args.source_file).read_text(encoding="utf-8")
 
     if args.batch_week:
         from src.batch_week import run_batch_week
@@ -247,6 +270,7 @@ def main() -> int:
             project_dir=Path(args.project_dir) if args.project_dir else None,
             force=args.force,
             visual_mode="existing-only" if args.existing_images_only else "cascade",
+            source_text=source_text,
         )
 
         table = Table(title="Cenas da História Bíblica", show_lines=False)

@@ -196,11 +196,11 @@ class BatchJobState:
             }
 
 
-def _clear_empty_slot_collision(slot_key: str) -> None:
+def _clear_empty_slot_collision(slot_key: str, profile_id: str | None = None) -> None:
     """Se já existir um slot vazio do piloto automático no mesmo horário, substitui pelo vídeo pronto do lote."""
-    for item in list_agenda():
+    for item in list_agenda(profile_id=profile_id):
         if item.get("slot_key") == slot_key and not item.get("folder") and item.get("status") == "scheduled":
-            delete_schedule_item(str(item["id"]))
+            delete_schedule_item(str(item["id"]), profile_id=profile_id)
 
 
 def run_weekly_batch(
@@ -209,11 +209,16 @@ def run_weekly_batch(
     on_external_progress: Callable[[int, str], None] | None = None,
     on_external_running: Callable[[bool], None] | None = None,
 ) -> None:
-    """Gera uma semana inteira de vídeos bíblicos em sequência (usando Fooocus Colab) e agenda tudo automaticamente."""
+    """Gera uma semana inteira de vídeos em sequência (usando Fooocus Colab) para o perfil escolhido e agenda tudo."""
     if on_external_running:
         on_external_running(True)
 
     try:
+        from src.profiles import get_profile
+
+        profile = get_profile(str(params.get("profile_id") or "").strip() or None)
+        profile.ensure_dirs()
+
         slots = build_weekly_slots(
             start_date_str=params.get("start_date"),
             days=int(params.get("days") or 7),
@@ -223,7 +228,7 @@ def run_weekly_batch(
         if not platforms:
             platforms = ["youtube"]
 
-        style_choice = str(params.get("style") or "3d").strip().lower()
+        style_choice = str(params.get("style") or profile.default_style or "3d").strip().lower()
         duration = max(45, min(110, int(params.get("duration") or 72)))
         music_enabled = bool(params.get("music", True))
         shots_per_scene = clamp_shots_per_scene(params.get("visual_shots_per_scene"), default=2)
@@ -232,7 +237,11 @@ def run_weekly_batch(
         fooocus_perf = str(params.get("fooocus_performance") or "Speed").strip()
         offline_mode = bool(params.get("offline", False))
 
-        yt_connected = get_youtube_status().get("connected", False) if ("youtube" in platforms and schedule_yt_now) else False
+        yt_connected = (
+            get_youtube_status(credentials_dir=profile.credentials_dir).get("connected", False)
+            if ("youtube" in platforms and schedule_yt_now)
+            else False
+        )
         reserved_topics: list[str] = []
 
         for idx, slot_dt in enumerate(slots, start=1):
@@ -242,11 +251,11 @@ def run_weekly_batch(
 
             slot_iso = slot_dt.strftime("%Y-%m-%dT%H:%M")
             slot_key = slot_dt.strftime("%Y-%m-%d_%H:%M")
-            project_dir = OUTPUT_DIR / f"lote_{slot_dt.strftime('%Y%m%d_%H%M')}"
+            project_dir = profile.output_dir / f"lote_{slot_dt.strftime('%Y%m%d_%H%M')}"
 
-            # Configura cada vídeo com voz alternada, shots/cena e estilo escolhido (ou rotativo)
+            # Configura cada vídeo herdando o perfil ativo (nicho, trilha, marca, cores) + voz alternada
             app_cfg = AppConfig.from_env(ROOT_DIR / ".env")
-            app_cfg.output_dir = OUTPUT_DIR
+            profile.apply_to_config(app_cfg)
             app_cfg.music_dir = ROOT_DIR / "assets" / "music"
             app_cfg.target_duration_seconds = duration
             app_cfg.music_enabled = music_enabled
@@ -267,7 +276,7 @@ def run_weekly_batch(
             batch_state.update_step(
                 idx,
                 2,
-                f"Iniciando vídeo para {slot_iso.replace('T', ' ')} (voz: {app_cfg.tts_voice}, estilo: {app_cfg.visual_style}, {6 * shots_per_scene} imgs)...",
+                f"[{profile.name}] Iniciando vídeo para {slot_iso.replace('T', ' ')} (voz: {app_cfg.tts_voice}, estilo: {app_cfg.visual_style}, {6 * shots_per_scene} imgs)...",
             )
 
             def _on_prog(pct: int, msg: str, v_idx: int = idx) -> None:
@@ -287,7 +296,7 @@ def run_weekly_batch(
                 if result.script.topic and result.script.topic not in reserved_topics:
                     reserved_topics.append(result.script.topic)
 
-                _clear_empty_slot_collision(slot_key)
+                _clear_empty_slot_collision(slot_key, profile_id=profile.id)
                 agenda_item, _action = upsert_batch_schedule_item(
                     scheduled_at=slot_iso,
                     platforms=platforms,
@@ -299,6 +308,7 @@ def run_weekly_batch(
                     hashtags=result.script.hashtags,
                     bible_reference=result.script.bible_reference,
                     source="batch",
+                    profile_id=profile.id,
                 )
 
                 yt_scheduled = False
@@ -309,6 +319,7 @@ def run_weekly_batch(
                             agenda_item["id"],
                             force_now=False,
                             on_log=batch_state.log,
+                            profile_id=profile.id,
                         )
                         yt_scheduled = bool(((updated.get("results") or {}).get("youtube") or {}).get("ok"))
                     except Exception as yt_exc:

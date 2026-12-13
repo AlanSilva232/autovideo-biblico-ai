@@ -66,19 +66,34 @@ def _save_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def get_autopilot_config() -> dict[str, Any]:
+def _resolve_profile_ctx(profile_id: str | None = None):
+    from src.profiles import DEFAULT_PROFILE_ID, get_profile
+
+    if not profile_id or profile_id == DEFAULT_PROFILE_ID:
+        prof = get_profile(DEFAULT_PROFILE_ID)
+        return prof, OUTPUT_DIR, AGENDA_PATH, AUTOPILOT_PATH, prof.credentials_dir
+    prof = get_profile(profile_id)
+    prof.ensure_dirs()
+    return prof, prof.output_dir, prof.agenda_path, prof.autopilot_path, prof.credentials_dir
+
+
+def get_autopilot_config(profile_id: str | None = None) -> dict[str, Any]:
+    prof, _out_dir, _ag_path, ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
     with _STATE_LOCK:
-        saved = _load_json(AUTOPILOT_PATH, {})
+        saved = _load_json(ap_path, {})
         merged = dict(DEFAULT_AUTOPILOT)
+        merged["style"] = prof.default_style or merged["style"]
         if isinstance(saved, dict):
             merged.update(saved)
         return merged
 
 
-def save_autopilot_config(updates: dict[str, Any]) -> dict[str, Any]:
+def save_autopilot_config(updates: dict[str, Any], profile_id: str | None = None) -> dict[str, Any]:
+    prof, _out_dir, _ag_path, ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
     with _STATE_LOCK:
-        current = _load_json(AUTOPILOT_PATH, {})
+        current = _load_json(ap_path, {})
         cfg = dict(DEFAULT_AUTOPILOT)
+        cfg["style"] = prof.default_style or cfg["style"]
         if isinstance(current, dict):
             cfg.update(current)
 
@@ -111,32 +126,34 @@ def save_autopilot_config(updates: dict[str, Any]) -> dict[str, Any]:
         if "lead_minutes" in updates:
             cfg["lead_minutes"] = max(5, min(60, int(updates["lead_minutes"])))
 
-        _save_json(AUTOPILOT_PATH, cfg)
+        _save_json(ap_path, cfg)
         return cfg
 
 
-def list_agenda() -> list[dict[str, Any]]:
+def list_agenda(profile_id: str | None = None) -> list[dict[str, Any]]:
+    _prof, _out_dir, ag_path, _ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
     with _STATE_LOCK:
-        items = _load_json(AGENDA_PATH, [])
+        items = _load_json(ag_path, [])
         if not isinstance(items, list):
             return []
         return sorted(items, key=lambda x: str(x.get("scheduled_at", "")), reverse=False)
 
 
-def _write_agenda(items: list[dict[str, Any]]) -> None:
-    _save_json(AGENDA_PATH, items)
+def _write_agenda(items: list[dict[str, Any]], agenda_path: Path | None = None) -> None:
+    _save_json(agenda_path or AGENDA_PATH, items)
 
 
-def _read_video_metadata(folder_name: str) -> dict[str, Any]:
-    folder = OUTPUT_DIR / folder_name
+def _read_video_metadata(folder_name: str, output_dir: Path | None = None) -> dict[str, Any]:
+    base_out = output_dir or OUTPUT_DIR
+    folder = base_out / folder_name
     mp4 = folder / "video_final.mp4"
     if not mp4.exists():
-        raise FileNotFoundError(f"Vídeo não encontrado em output/{folder_name}/video_final.mp4")
+        raise FileNotFoundError(f"Vídeo não encontrado em {folder / 'video_final.mp4'}")
 
     meta = {
         "title": folder_name,
-        "description": "História bíblica inspiradora.",
-        "hashtags": ["#historiasbiblicas", "#biblia", "#fe", "#shorts"],
+        "description": "História cinematográfica.",
+        "hashtags": ["#historias", "#shorts"],
         "bible_reference": "",
         "topic": folder_name,
     }
@@ -161,21 +178,23 @@ def add_schedule_item(
     topic: str | None = None,
     source: str = "manual",
     slot_key: str | None = None,
+    profile_id: str | None = None,
 ) -> dict[str, Any]:
-    """Adiciona um agendamento manual (vídeo já existente ou novo) ou automático à fila."""
+    """Adiciona um agendamento manual (vídeo já existente ou novo) ou automático à fila do perfil."""
+    prof, out_dir, ag_path, _ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
     dt = _parse_local_dt(scheduled_at)
     iso_local = dt.strftime("%Y-%m-%dT%H:%M")
     clean_plats = [p for p in platforms if p in VALID_PLATFORMS]
     if not clean_plats:
         raise ValueError("Selecione pelo menos uma plataforma (youtube, tiktok ou kwai).")
 
-    title = (topic or "História bíblica inédita (será gerada automaticamente)").strip()
+    title = (topic or f"História inédita — {prof.name} (será gerada automaticamente)").strip()
     description = ""
-    hashtags = ["#historiasbiblicas", "#biblia", "#fe", "#shorts"]
+    hashtags = list(prof.default_hashtags or ["#historias", "#shorts"])
     bible_ref = ""
 
     if folder:
-        meta = _read_video_metadata(folder)
+        meta = _read_video_metadata(folder, output_dir=out_dir)
         title = meta["title"]
         description = meta["description"]
         hashtags = meta["hashtags"]
@@ -184,6 +203,7 @@ def add_schedule_item(
 
     item: dict[str, Any] = {
         "id": uuid.uuid4().hex[:10],
+        "profile_id": prof.id,
         "source": source,
         "slot_key": slot_key,
         "scheduled_at": iso_local,
@@ -200,11 +220,11 @@ def add_schedule_item(
     }
 
     with _STATE_LOCK:
-        items = _load_json(AGENDA_PATH, [])
+        items = _load_json(ag_path, [])
         if not isinstance(items, list):
             items = []
         items.append(item)
-        _write_agenda(items)
+        _write_agenda(items, ag_path)
     return item
 
 
@@ -220,6 +240,7 @@ def upsert_batch_schedule_item(
     bible_reference: str = "",
     source: str = "batch_week",
     agenda_path: Path | None = None,
+    profile_id: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Cria/atualiza item do lote semanal sem duplicar slot_key.
 
@@ -233,7 +254,13 @@ def upsert_batch_schedule_item(
     clean_plats = [p for p in platforms if p in VALID_PLATFORMS]
     if not clean_plats:
         raise ValueError("Selecione pelo menos uma plataforma (youtube, tiktok ou kwai).")
-    path = agenda_path or AGENDA_PATH
+    if agenda_path is not None:
+        path = agenda_path
+        resolved_pid = profile_id or "biblico"
+    else:
+        prof, _out_dir, ag_path, _ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
+        path = ag_path
+        resolved_pid = prof.id
 
     with _STATE_LOCK:
         items = _load_json(path, [])
@@ -245,68 +272,68 @@ def upsert_batch_schedule_item(
                 return dict(existing), "kept_published"
             existing_folder = str(existing.get("folder") or "")
             if existing_folder and existing_folder != folder:
-                # Já há outro vídeo associado a este horário: não troca para
-                # não postar duplicado nem perder o item anterior.
                 return dict(existing), "kept_existing_folder"
             existing.update(
                 {
+                    "profile_id": resolved_pid,
                     "source": source,
                     "scheduled_at": iso_local,
                     "platforms": clean_plats,
                     "folder": folder,
                     "topic": topic or existing.get("topic"),
-                    "title": title or existing.get("title") or topic or "História bíblica",
+                    "title": title or existing.get("title") or topic or "História",
                     "description": description or existing.get("description") or "",
-                    "hashtags": hashtags or existing.get("hashtags") or ["#historiasbiblicas", "#biblia", "#fe", "#shorts"],
+                    "hashtags": hashtags or existing.get("hashtags") or ["#historias", "#shorts"],
                     "bible_reference": bible_reference or existing.get("bible_reference") or "",
                     "status": "scheduled",
                 }
             )
-            if agenda_path is None:
-                _write_agenda(items)
-            else:
-                _save_json(path, items)
+            _save_json(path, items)
             return dict(existing), "updated"
 
         item: dict[str, Any] = {
             "id": uuid.uuid4().hex[:10],
+            "profile_id": resolved_pid,
             "source": source,
             "slot_key": slot_key,
             "scheduled_at": iso_local,
             "platforms": clean_plats,
             "folder": folder,
             "topic": topic,
-            "title": title or topic or "História bíblica",
+            "title": title or topic or "História",
             "description": description,
-            "hashtags": hashtags or ["#historiasbiblicas", "#biblia", "#fe", "#shorts"],
+            "hashtags": hashtags or ["#historias", "#shorts"],
             "bible_reference": bible_reference,
             "status": "scheduled",
             "results": {},
             "created_at": _local_now().strftime("%Y-%m-%d %H:%M:%S"),
         }
         items.append(item)
-        if agenda_path is None:
-            _write_agenda(items)
-        else:
-            _save_json(path, items)
+        _save_json(path, items)
         return dict(item), "created"
 
 
-def delete_schedule_item(item_id: str) -> bool:
+def delete_schedule_item(item_id: str, profile_id: str | None = None) -> bool:
+    _prof, _out_dir, ag_path, _ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
     with _STATE_LOCK:
-        items = _load_json(AGENDA_PATH, [])
+        items = _load_json(ag_path, [])
         if not isinstance(items, list):
             return False
         new_items = [x for x in items if x.get("id") != item_id]
         if len(new_items) == len(items):
             return False
-        _write_agenda(new_items)
+        _write_agenda(new_items, ag_path)
         return True
 
 
-def _update_item(item_id: str, updater: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
+def _update_item(
+    item_id: str,
+    updater: Callable[[dict[str, Any]], None],
+    profile_id: str | None = None,
+) -> dict[str, Any] | None:
+    _prof, _out_dir, ag_path, _ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
     with _STATE_LOCK:
-        items = _load_json(AGENDA_PATH, [])
+        items = _load_json(ag_path, [])
         if not isinstance(items, list):
             return None
         target = None
@@ -316,19 +343,19 @@ def _update_item(item_id: str, updater: Callable[[dict[str, Any]], None]) -> dic
                 target = dict(it)
                 break
         if target is not None:
-            _write_agenda(items)
+            _write_agenda(items, ag_path)
         return target
 
 
-def ensure_autopilot_slots() -> list[dict[str, Any]]:
+def ensure_autopilot_slots(profile_id: str | None = None) -> list[dict[str, Any]]:
     """Garante que os horários fixos configurados para hoje e amanhã existam na fila quando o piloto está ligado."""
-    cfg = get_autopilot_config()
+    cfg = get_autopilot_config(profile_id=profile_id)
     if not cfg.get("enabled"):
         return []
 
     now = _local_now()
     created: list[dict[str, Any]] = []
-    existing = list_agenda()
+    existing = list_agenda(profile_id=profile_id)
     existing_keys = {x.get("slot_key") for x in existing if x.get("slot_key")}
 
     for day_offset in (0, 1):
@@ -336,7 +363,6 @@ def ensure_autopilot_slots() -> list[dict[str, Any]]:
         for hhmm in cfg.get("daily_times") or []:
             hour, minute = [int(v) for v in hhmm.split(":")]
             slot_dt = datetime(day.year, day.month, day.day, hour, minute)
-            # Só agenda horários futuros (ou até 5 min atrás caso o PC tenha acabado de ligar)
             if slot_dt < now - timedelta(minutes=5):
                 continue
             slot_key = f"{day.isoformat()}_{hhmm}"
@@ -349,6 +375,7 @@ def ensure_autopilot_slots() -> list[dict[str, Any]]:
                 topic=None,
                 source="autopilot",
                 slot_key=slot_key,
+                profile_id=profile_id,
             )
             existing_keys.add(slot_key)
             created.append(item)
@@ -398,24 +425,29 @@ def _ensure_video_for_item(
     item: dict[str, Any],
     on_log: Callable[[str], None] | None = None,
     on_progress: Callable[[int, str], None] | None = None,
+    profile_id: str | None = None,
 ) -> dict[str, Any]:
-    """Se o item agendado ainda não tem vídeo gerado, gera automaticamente uma história bíblica inédita."""
+    """Se o item agendado ainda não tem vídeo gerado, gera automaticamente uma história inédita para o perfil."""
     if item.get("folder"):
         return item
 
-    cfg_pilot = get_autopilot_config()
+    pid = profile_id or item.get("profile_id")
+    prof, out_dir, _ag_path, _ap_path, _cred_dir = _resolve_profile_ctx(pid)
+    cfg_pilot = get_autopilot_config(profile_id=prof.id)
     app_cfg = AppConfig.from_env(ROOT_DIR / ".env")
-    app_cfg.output_dir = OUTPUT_DIR
+    prof.apply_to_config(app_cfg)
+    app_cfg.output_dir = out_dir
     app_cfg.music_dir = ROOT_DIR / "assets" / "music"
     app_cfg.visual_style = cfg_pilot.get("style") or app_cfg.visual_style
     app_cfg.tts_voice = _resolve_voice_for_item(item, cfg_pilot, app_cfg.tts_voice)
     app_cfg.target_duration_seconds = int(cfg_pilot.get("duration") or app_cfg.target_duration_seconds)
     app_cfg.music_enabled = bool(cfg_pilot.get("music", True))
 
-    start_msg = f"Gerando vídeo agendado ({item['scheduled_at'].replace('T', ' ')}) com voz {app_cfg.tts_voice}..."
+    start_msg = f"[{prof.name}] Gerando vídeo agendado ({item['scheduled_at'].replace('T', ' ')}) com voz {app_cfg.tts_voice}..."
     _update_item(
         item["id"],
         lambda it: it.update({"status": "generating", "progress_pct": 3, "progress_msg": start_msg}),
+        profile_id=prof.id,
     )
     if on_progress:
         on_progress(3, f"[Agenda] {start_msg}")
@@ -426,6 +458,7 @@ def _ensure_video_for_item(
         _update_item(
             item["id"],
             lambda it, p=pct, m=msg: it.update({"progress_pct": p, "progress_msg": m}),
+            profile_id=prof.id,
         )
         if on_progress:
             on_progress(pct, f"[Agenda] {msg}")
@@ -455,6 +488,7 @@ def _ensure_video_for_item(
                 "progress_msg": "Vídeo gerado! Aguardando publicação...",
             }
         ),
+        profile_id=prof.id,
     )
     return updated or item
 
@@ -465,9 +499,11 @@ def publish_schedule_item(
     on_log: Callable[[str], None] | None = None,
     on_progress: Callable[[int, str], None] | None = None,
     on_state_change: Callable[[bool], None] | None = None,
+    profile_id: str | None = None,
 ) -> dict[str, Any]:
-    """Executa a publicação (ou agendamento nativo no YouTube) de um item da fila."""
-    items = list_agenda()
+    """Executa a publicação (ou agendamento nativo no YouTube) de um item da fila do perfil."""
+    prof, out_dir, _ag_path, _ap_path, cred_dir = _resolve_profile_ctx(profile_id)
+    items = list_agenda(profile_id=prof.id)
     item = next((x for x in items if x.get("id") == item_id), None)
     if not item:
         raise ValueError(f"Agendamento '{item_id}' não encontrado.")
@@ -476,11 +512,10 @@ def publish_schedule_item(
         on_state_change(True)
 
     try:
-        # Garante que o vídeo exista (gera na hora se for um slot automático)
         if not item.get("folder"):
-            item = _ensure_video_for_item(item, on_log=on_log, on_progress=on_progress)
+            item = _ensure_video_for_item(item, on_log=on_log, on_progress=on_progress, profile_id=prof.id)
 
-        video_path = OUTPUT_DIR / str(item["folder"]) / "video_final.mp4"
+        video_path = out_dir / str(item["folder"]) / "video_final.mp4"
         if not video_path.exists():
             raise FileNotFoundError(f"Vídeo não encontrado: {video_path}")
 
@@ -494,6 +529,7 @@ def publish_schedule_item(
             lambda it: it.update(
                 {"status": "publishing", "progress_pct": 92, "progress_msg": "Enviando para plataformas..."}
             ),
+            profile_id=prof.id,
         )
         if on_progress:
             on_progress(92, f"[Agenda] Enviando '{item.get('title')}' para as plataformas...")
@@ -504,9 +540,9 @@ def publish_schedule_item(
 
         results: dict[str, Any] = dict(item.get("results") or {})
         platforms = list(item.get("platforms") or [])
-        title = str(item.get("title") or "História Bíblica")
+        title = str(item.get("title") or "História")
         description = str(item.get("description") or title)
-        hashtags = list(item.get("hashtags") or ["#historiasbiblicas", "#biblia", "#fe", "#shorts"])
+        hashtags = list(item.get("hashtags") or prof.default_hashtags or ["#historias", "#shorts"])
         caption = f"{title}\n\n{description}\n\n{' '.join(hashtags)}".strip()
 
         for plat in platforms:
@@ -514,8 +550,8 @@ def publish_schedule_item(
                 continue
             try:
                 if plat == "youtube":
-                    msg = f"Enviando '{title}' para YouTube Shorts..."
-                    _update_item(item_id, lambda it, m=msg: it.update({"progress_msg": m}))
+                    msg = f"Enviando '{title}' para YouTube Shorts ({prof.name})..."
+                    _update_item(item_id, lambda it, m=msg: it.update({"progress_msg": m}), profile_id=prof.id)
                     if on_progress:
                         on_progress(94, f"[Agenda] {msg}")
                     elif on_log:
@@ -526,22 +562,23 @@ def publish_schedule_item(
                         description=description,
                         hashtags=hashtags,
                         publish_at_utc=publish_at_utc,
+                        credentials_dir=cred_dir,
                     )
                     results["youtube"] = res
                 elif plat == "tiktok":
                     if not force_now and scheduled_dt > now + timedelta(seconds=30):
                         continue
-                    msg = f"Enviando '{title}' para TikTok..."
-                    _update_item(item_id, lambda it, m=msg: it.update({"progress_msg": m}))
+                    msg = f"Enviando '{title}' para TikTok ({prof.name})..."
+                    _update_item(item_id, lambda it, m=msg: it.update({"progress_msg": m}), profile_id=prof.id)
                     if on_progress:
                         on_progress(96, f"[Agenda] {msg}")
                     elif on_log:
                         on_log(f"[Agenda] {msg}")
-                    res = upload_to_tiktok(video_path=video_path, caption=caption)
+                    res = upload_to_tiktok(video_path=video_path, caption=caption, credentials_dir=cred_dir)
                     results["tiktok"] = res
                 elif plat == "kwai":
                     msg = "Preparando pacote 1-clique para Kwai..."
-                    _update_item(item_id, lambda it, m=msg: it.update({"progress_msg": m}))
+                    _update_item(item_id, lambda it, m=msg: it.update({"progress_msg": m}), profile_id=prof.id)
                     if on_progress:
                         on_progress(98, f"[Agenda] {msg}")
                     elif on_log:
@@ -585,6 +622,7 @@ def publish_schedule_item(
                     "progress_msg": final_msg,
                 }
             ),
+            profile_id=prof.id,
         )
         if on_progress:
             on_progress(100, f"[Agenda] {title}: {final_msg}")
@@ -622,95 +660,105 @@ class SchedulerEngine:
     def stop(self) -> None:
         self._stop_event.set()
 
-    def tick_once(self) -> None:
-        if not self._busy_lock.acquire(blocking=False):
-            return
-        try:
-            ensure_autopilot_slots()
-            cfg = get_autopilot_config()
-            lead = timedelta(minutes=int(cfg.get("lead_minutes") or 18))
-            now = _local_now()
+    def _tick_profile(self, profile_id: str) -> None:
+        prof, out_dir, _ag_path, _ap_path, cred_dir = _resolve_profile_ctx(profile_id)
+        ensure_autopilot_slots(profile_id=prof.id)
+        cfg = get_autopilot_config(profile_id=prof.id)
+        lead = timedelta(minutes=int(cfg.get("lead_minutes") or 18))
+        now = _local_now()
 
-            for item in list_agenda():
-                if item.get("status") != "scheduled":
-                    continue
+        for item in list_agenda(profile_id=prof.id):
+            if item.get("status") != "scheduled":
+                continue
+            try:
+                sched_dt = _parse_local_dt(item["scheduled_at"])
+            except Exception:
+                continue
+
+            if not item.get("folder") and now >= (sched_dt - lead):
+                if self.on_state_change:
+                    self.on_state_change(True)
                 try:
-                    sched_dt = _parse_local_dt(item["scheduled_at"])
-                except Exception:
+                    item = _ensure_video_for_item(
+                        item, on_log=self.on_log, on_progress=self.on_progress, profile_id=prof.id
+                    )
+                except Exception as exc:
+                    _update_item(
+                        item["id"],
+                        lambda it, e=str(exc): it.update(
+                            {
+                                "status": "failed",
+                                "progress_pct": 0,
+                                "progress_msg": f"Erro ao gerar vídeo: {e}",
+                                "results": {"geracao": {"ok": False, "error": e}},
+                            }
+                        ),
+                        profile_id=prof.id,
+                    )
+                    if self.on_log:
+                        self.on_log(f"[Agenda:{prof.name}] Erro ao gerar vídeo: {exc}")
                     continue
-
-                # 1. Gera vídeo antecipadamente (lead_minutes antes do horário) se for slot do piloto automático
-                if not item.get("folder") and now >= (sched_dt - lead):
+                finally:
                     if self.on_state_change:
-                        self.on_state_change(True)
-                    try:
-                        item = _ensure_video_for_item(
-                            item, on_log=self.on_log, on_progress=self.on_progress
-                        )
-                    except Exception as exc:
-                        _update_item(
-                            item["id"],
-                            lambda it, e=str(exc): it.update(
-                                {
-                                    "status": "failed",
-                                    "progress_pct": 0,
-                                    "progress_msg": f"Erro ao gerar vídeo: {e}",
-                                    "results": {"geracao": {"ok": False, "error": e}},
-                                }
-                            ),
-                        )
-                        if self.on_log:
-                            self.on_log(f"[Agenda] Erro ao gerar vídeo: {exc}")
-                        continue
-                    finally:
-                        if self.on_state_change:
-                            self.on_state_change(False)
+                        self.on_state_change(False)
 
-                if not item.get("folder"):
+            if not item.get("folder"):
+                continue
+
+            if item.get("source") == "batch_week":
+                batch_video = out_dir / str(item["folder"]) / "video_final.mp4"
+                if not batch_video.is_file() or batch_video.stat().st_size <= 0:
+                    _update_item(
+                        item["id"],
+                        lambda it: it.update(
+                            {
+                                "progress_msg": "Lote semanal: aguardando imagens/render (rode --batch-week novamente)."
+                            }
+                        ),
+                        profile_id=prof.id,
+                    )
                     continue
 
-                # Lote semanal: pasta associada, mas imagens/render ainda não
-                # terminaram. Não gera outro vídeo nem tenta publicar.
-                if item.get("source") == "batch_week":
-                    batch_video = OUTPUT_DIR / str(item["folder"]) / "video_final.mp4"
-                    if not batch_video.is_file() or batch_video.stat().st_size <= 0:
-                        _update_item(
-                            item["id"],
-                            lambda it: it.update(
-                                {
-                                    "progress_msg": "Lote semanal: aguardando imagens/render (rode --batch-week novamente)."
-                                }
-                            ),
-                        )
-                        continue
+            results = item.get("results") or {}
+            plats = item.get("platforms") or []
 
-                results = item.get("results") or {}
-                plats = item.get("platforms") or []
+            yt_pending = "youtube" in plats and "youtube" not in results
+            if yt_pending and sched_dt > now + timedelta(minutes=3):
+                from src.publishers.youtube_publisher import get_youtube_status
 
-                # 2. Se YouTube está conectado e na fila, já agenda nativamente no YouTube via publishAt!
-                yt_pending = "youtube" in plats and "youtube" not in results
-                if yt_pending and sched_dt > now + timedelta(minutes=3):
-                    from src.publishers.youtube_publisher import get_youtube_status
-
-                    if get_youtube_status().get("connected"):
-                        publish_schedule_item(
-                            item["id"],
-                            force_now=False,
-                            on_log=self.on_log,
-                            on_progress=self.on_progress,
-                            on_state_change=self.on_state_change,
-                        )
-                        continue
-
-                # 3. Quando chegar no horário agendado, publica nas plataformas pendentes (YouTube/TikTok/Kwai)
-                if now >= sched_dt:
+                if get_youtube_status(credentials_dir=cred_dir).get("connected"):
                     publish_schedule_item(
                         item["id"],
                         force_now=False,
                         on_log=self.on_log,
                         on_progress=self.on_progress,
                         on_state_change=self.on_state_change,
+                        profile_id=prof.id,
                     )
+                    continue
+
+            if now >= sched_dt:
+                publish_schedule_item(
+                    item["id"],
+                    force_now=False,
+                    on_log=self.on_log,
+                    on_progress=self.on_progress,
+                    on_state_change=self.on_state_change,
+                    profile_id=prof.id,
+                )
+
+    def tick_once(self) -> None:
+        if not self._busy_lock.acquire(blocking=False):
+            return
+        try:
+            from src.profiles import list_profiles
+
+            for prof in list_profiles():
+                try:
+                    self._tick_profile(prof.id)
+                except Exception as exc:
+                    if self.on_log:
+                        self.on_log(f"[Piloto:{prof.name}] Aviso: {exc}")
         finally:
             self._busy_lock.release()
 

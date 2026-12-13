@@ -5,4 +5,7 @@ __pycache__/
 .env
 output/
 credentials/
+profiles/
+*TEMP_MPY*.mp4
+*TEMP_MPY*.mp3
 .pytest_cache/
