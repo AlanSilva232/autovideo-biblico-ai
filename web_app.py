@@ -392,13 +392,13 @@ HTML_PAGE = """<!DOCTYPE html>
 
         <label>Estilo visual</label>
         <div class="styles" id="styles">
-          <button type="button" class="style-btn active" data-style="ilustracao">
+          <button type="button" class="style-btn" data-style="ilustracao">
             <strong>Ilustração Bíblica</strong><span>Estilo pintado dourado (Gemini)</span>
           </button>
           <button type="button" class="style-btn" data-style="realista">
             <strong>Cinema Realista</strong><span>Filme épico 65mm</span>
           </button>
-          <button type="button" class="style-btn" data-style="3d">
+          <button type="button" class="style-btn active" data-style="3d">
             <strong>3D Pixar / Disney</strong><span>Animação 3D cinematográfica</span>
           </button>
           <button type="button" class="style-btn" data-style="pintura">
@@ -482,9 +482,9 @@ HTML_PAGE = """<!DOCTYPE html>
           <div>
             <label for="pilotStyle">Estilo padrão</label>
             <select id="pilotStyle">
+              <option value="3d" selected>3D Pixar / Disney (Padrão)</option>
               <option value="ilustracao">Ilustração Bíblica</option>
               <option value="realista">Cinema Realista</option>
-              <option value="3d">3D Pixar</option>
               <option value="pintura">Pintura Épica</option>
             </select>
           </div>
@@ -609,7 +609,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
         <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
           <button class="btn-sec" onclick="saveFooocusConfig()">💾 Salvar Link</button>
-          <button class="btn-sec" onclick="testFooocus()">🔍 Testar Conexão</button>
+          <button id="fooocusTestBtn" class="btn-sec" onclick="testFooocus()">🔍 Testar Conexão</button>
         </div>
         <div id="fooocusStatus" style="margin-top:10px;font-size:12.5px;color:var(--muted);"></div>
       </div>
@@ -634,9 +634,9 @@ HTML_PAGE = """<!DOCTYPE html>
           <div>
             <label for="batchStyle">Estilo visual</label>
             <select id="batchStyle">
-              <option value="ilustracao" selected>Ilustração Bíblica (Dourado)</option>
+              <option value="3d" selected>3D Pixar / Disney (Padrão)</option>
+              <option value="ilustracao">Ilustração Bíblica (Dourado)</option>
               <option value="realista">Cinema Realista</option>
-              <option value="3d">3D Pixar / Disney</option>
               <option value="pintura">Pintura Épica</option>
               <option value="alternar">✨ Alternar entre os 4 estilos</option>
             </select>
@@ -688,7 +688,7 @@ HTML_PAGE = """<!DOCTYPE html>
 </div>
 
 <script>
-  let selectedStyle = "ilustracao";
+  let selectedStyle = "3d";
   let currentVideo = null;
   let allVideos = [];
   let polling = null;
@@ -1082,16 +1082,41 @@ HTML_PAGE = """<!DOCTYPE html>
   async function testFooocus() {
     const url = document.getElementById("fooocusUrl").value.trim();
     const el = document.getElementById("fooocusStatus");
+    const btn = document.getElementById("fooocusTestBtn");
+    if (!url) {
+      el.innerHTML = `<span class="badge b-err">Falta o link</span> Cole primeiro o link https://xxxx.trycloudflare.com gerado na Célula 2 do Colab.`;
+      return;
+    }
+    if (btn) btn.disabled = true;
     el.innerHTML = `<span class="badge b-warn">Testando conexão com o Colab...</span>`;
-    const res = await fetch("/api/fooocus/test", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({url})
-    });
-    const data = await res.json();
-    el.innerHTML = data.ok
-      ? `<span class="badge b-ok">Online ✅</span> ${data.message}`
-      : `<span class="badge b-err">Offline</span> ${data.message}`;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 22000);
+    try {
+      const res = await fetch("/api/fooocus/test", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({url}),
+        signal: ctrl.signal
+      });
+      const rawText = await res.text();
+      let data = null;
+      try { data = JSON.parse(rawText); } catch (_) {}
+      if (!data) {
+        el.innerHTML = `<span class="badge b-err">Erro HTTP ${res.status}</span> Reinicie o CRIAR_VIDEO.bat e tente novamente.`;
+        return;
+      }
+      el.innerHTML = data.ok
+        ? `<span class="badge b-ok">Online ✅</span> ${data.message}`
+        : `<span class="badge b-err">Offline</span> ${data.message}`;
+    } catch (err) {
+      const msg = (err && err.name === "AbortError")
+        ? "Tempo esgotado (22s). Verifique se a Célula 2 do Colab ainda está ativa e se o CRIAR_VIDEO.bat está aberto."
+        : ("Falha na comunicação com o painel local: " + (err && err.message ? err.message : err) + ". Feche e abra o CRIAR_VIDEO.bat.");
+      el.innerHTML = `<span class="badge b-err">Erro</span> ${msg}`;
+    } finally {
+      clearTimeout(timer);
+      if (btn) btn.disabled = false;
+    }
   }
 
   function updateBatchCountPreview() {
@@ -1462,8 +1487,11 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/api/fooocus/test":
-            res = test_fooocus_connection(str(payload.get("url") or ""))
-            self._send_json(res)
+            try:
+                res = test_fooocus_connection(str(payload.get("url") or ""))
+                self._send_json(res)
+            except Exception as exc:
+                self._send_json({"ok": False, "message": f"Erro interno ao testar Fooocus: {exc}"}, status=200)
             return
 
         if self.path == "/api/batch/start":

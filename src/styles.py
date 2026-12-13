@@ -79,7 +79,7 @@ VISUAL_STYLES: dict[str, VisualStylePreset] = {
 
 
 def get_visual_style(style_key: str) -> VisualStylePreset:
-    cleaned = (style_key or "ilustracao").strip().lower()
+    cleaned = (style_key or "3d").strip().lower()
     if cleaned not in VISUAL_STYLES:
         valid = ", ".join(VISUAL_STYLES.keys())
         raise ValueError(f"Estilo visual inválido '{style_key}'. Use um de: {valid}")

@@ -223,7 +223,7 @@ def run_weekly_batch(
         if not platforms:
             platforms = ["youtube"]
 
-        style_choice = str(params.get("style") or "ilustracao").strip().lower()
+        style_choice = str(params.get("style") or "3d").strip().lower()
         duration = max(45, min(110, int(params.get("duration") or 72)))
         music_enabled = bool(params.get("music", True))
         shots_per_scene = clamp_shots_per_scene(params.get("visual_shots_per_scene"), default=2)

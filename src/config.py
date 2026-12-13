@@ -102,7 +102,7 @@ class AppConfig:
             groq_model=os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip(),
             visual_provider=os.getenv("VISUAL_PROVIDER", "auto").strip().lower(),
             visual_provider_order=parsed_order,
-            visual_style=os.getenv("VISUAL_STYLE", "ilustracao").strip().lower(),
+            visual_style=os.getenv("VISUAL_STYLE", "3d").strip().lower(),
             visual_shots_per_scene=clamp_shots_per_scene(os.getenv("VISUAL_SHOTS_PER_SCENE", "2")),
             fooocus_api_url=os.getenv("FOOOCUS_API_URL", "").strip().rstrip("/"),
             fooocus_performance=os.getenv("FOOOCUS_PERFORMANCE", "Speed").strip(),

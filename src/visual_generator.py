@@ -67,7 +67,7 @@ def _save_jpeg_bytes(raw_bytes: bytes, output_path: Path, trim_bottom_ratio: flo
 FOOOCUS_STYLE_MAP: dict[str, list[str]] = {
     "ilustracao": ["Fooocus V2", "Fooocus Enhance", "Fooocus Masterpiece", "SAI Fantasy Art"],
     "realista": ["Fooocus V2", "Fooocus Photograph", "Fooocus Sharp", "SAI Cinematic"],
-    "3d": ["Fooocus V2", "SAI 3D Model", "Fooocus Enhance"],
+    "3d": ["Fooocus V2", "SAI 3D Model", "Fooocus Enhance", "Fooocus Masterpiece"],
     "pintura": ["Fooocus V2", "Artstyle Renaissance", "Fooocus Masterpiece"],
 }
 
@@ -81,20 +81,39 @@ def test_fooocus_connection(base_url: str) -> dict[str, Any]:
     """Verifica se o servidor Fooocus-API no Colab está online e pronto para gerar."""
     url = (base_url or "").strip().rstrip("/")
     if not url or not url.startswith(("http://", "https://")):
-        return {"ok": False, "message": "Informe uma URL válida começando com https:// (ex: https://xxxx.trycloudflare.com)."}
+        return {
+            "ok": False,
+            "message": "Informe uma URL válida começando com https:// (ex: https://xxxx.trycloudflare.com).",
+        }
 
-    headers = {"User-Agent": USER_AGENT}
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json, text/plain, */*"}
+    details: list[str] = []
     for path in ("/ping", "/docs"):
         try:
-            resp = requests.get(f"{url}{path}", headers=headers, timeout=10)
+            resp = requests.get(f"{url}{path}", headers=headers, timeout=(6, 10))
             if resp.status_code == 200:
-                return {"ok": True, "url": url, "message": "Fooocus-API online e pronto na GPU!"}
-        except Exception:
-            continue
+                return {"ok": True, "url": url, "message": f"Fooocus-API online e pronto na GPU! ({path} OK)"}
+            details.append(f"{path} -> HTTP {resp.status_code}")
+            # 530/502/503 significa que o túnel Cloudflare caiu ou ainda está conectando
+            if resp.status_code in (502, 503, 530):
+                break
+        except requests.exceptions.Timeout:
+            details.append(f"{path} -> tempo esgotado (timeout)")
+            break
+        except requests.exceptions.ConnectionError as exc:
+            details.append(f"{path} -> erro de conexão ({str(exc)[:120]})")
+            break
+        except Exception as exc:
+            details.append(f"{path} -> {type(exc).__name__}: {str(exc)[:120]}")
+
+    detail_str = f" Detalhe: {' | '.join(details)}" if details else ""
     return {
         "ok": False,
         "url": url,
-        "message": "Não foi possível conectar ao Fooocus. Verifique se a Célula 2 do Colab está rodando e se o link foi copiado inteiro.",
+        "message": (
+            "Não foi possível conectar ao Fooocus. Verifique se a Célula 2 do Colab ainda está rodando "
+            "e se o link foi copiado inteiro." + detail_str
+        ),
     }
 
 
@@ -108,8 +127,8 @@ def _download_fooocus_image(
     if not base_url:
         raise ProviderExhaustedError("FOOOCUS_API_URL não configurada.")
 
-    style_key = (config.visual_style or "ilustracao").strip().lower()
-    style_selections = FOOOCUS_STYLE_MAP.get(style_key, FOOOCUS_STYLE_MAP["ilustracao"])
+    style_key = (config.visual_style or "3d").strip().lower()
+    style_selections = FOOOCUS_STYLE_MAP.get(style_key, FOOOCUS_STYLE_MAP["3d"])
     seed = int(hashlib.md5(f"{scene.index}-{scene.image_prompt}".encode("utf-8")).hexdigest()[:8], 16) % 2_000_000_000
 
     payload = {
@@ -122,6 +141,8 @@ def _download_fooocus_image(
         "image_seed": seed,
         "sharpness": 2.0,
         "guidance_scale": 4.0,
+        "refiner_model_name": "None",
+        "save_meta": False,
         "require_base64": True,
     }
     headers = {
@@ -134,9 +155,20 @@ def _download_fooocus_image(
     for attempt in range(1, 3):
         try:
             if on_status:
-                on_status(f"Cena {scene.index}: gerando imagem 9:16 no Fooocus Colab ({config.fooocus_performance})...")
+                on_status(
+                    f"Cena {scene.index} ({output_path.stem}): gerando imagem 9:16 no Fooocus Colab ({config.fooocus_performance})..."
+                )
             resp = requests.post(endpoint, headers=headers, json=payload, timeout=240)
-            if resp.status_code in (502, 503, 504, 530):
+            if resp.status_code == 530:
+                raise ProviderExhaustedError(
+                    "Túnel Fooocus Colab offline/desconectado (HTTP 530)."
+                )
+            if resp.status_code in (502, 503, 504):
+                if attempt < 2:
+                    if on_status:
+                        on_status(f"⚠ Fooocus retornou HTTP {resp.status_code}; aguardando 15s e tentando novamente...")
+                    time.sleep(15.0)
+                    continue
                 raise ProviderExhaustedError(
                     f"Túnel Fooocus Colab offline/desconectado (HTTP {resp.status_code})."
                 )

@@ -27,7 +27,7 @@ DEFAULT_AUTOPILOT: dict[str, Any] = {
     "enabled": False,
     "daily_times": ["12:00", "19:00"],
     "platforms": ["youtube", "tiktok", "kwai"],
-    "style": "ilustracao",
+    "style": "3d",
     "voice": "auto",
     "voice_locked": False,
     "duration": 72,
