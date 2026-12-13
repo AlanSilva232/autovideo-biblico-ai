@@ -500,6 +500,7 @@ def publish_schedule_item(
     on_progress: Callable[[int, str], None] | None = None,
     on_state_change: Callable[[bool], None] | None = None,
     profile_id: str | None = None,
+    only_platform: str | None = None,
 ) -> dict[str, Any]:
     """Executa a publicação (ou agendamento nativo no YouTube) de um item da fila do perfil."""
     prof, out_dir, _ag_path, _ap_path, cred_dir = _resolve_profile_ctx(profile_id)
@@ -545,7 +546,10 @@ def publish_schedule_item(
         hashtags = list(item.get("hashtags") or prof.default_hashtags or ["#historias", "#shorts"])
         caption = f"{title}\n\n{description}\n\n{' '.join(hashtags)}".strip()
 
+        target_plat = (only_platform or "").strip().lower() or None
         for plat in platforms:
+            if target_plat and plat != target_plat:
+                continue
             if (results.get(plat) or {}).get("ok"):
                 continue
             try:
@@ -630,6 +634,50 @@ def publish_schedule_item(
     finally:
         if on_state_change:
             on_state_change(False)
+
+
+def mark_platform_done(
+    item_id: str,
+    platform: str,
+    note: str = "Agendado manualmente",
+    profile_id: str | None = None,
+) -> dict[str, Any]:
+    """Marca uma plataforma específica (ex.: tiktok agendado no TikTok Studio) como concluída na agenda."""
+    plat = (platform or "").strip().lower()
+    if plat not in VALID_PLATFORMS:
+        raise ValueError(f"Plataforma inválida: {platform}")
+
+    prof, _out_dir, _ag_path, _ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
+
+    def _apply(it: dict[str, Any]) -> None:
+        results = dict(it.get("results") or {})
+        results[plat] = {"ok": True, "manual": True, "note": note}
+        platforms = list(it.get("platforms") or [])
+        done_ok = [p for p in platforms if (results.get(p) or {}).get("ok")]
+        failed = [p for p in platforms if p in results and not (results.get(p) or {}).get("ok")]
+        pending = [p for p in platforms if p not in results]
+
+        if platforms and len(done_ok) == len(platforms):
+            final_status = "published"
+            final_msg = "Publicado / agendado em todas as plataformas!"
+        elif pending and not failed:
+            final_status = "scheduled"
+            final_msg = f"{plat.capitalize()} marcado como OK. Aguardando demais plataformas..."
+        elif done_ok and failed:
+            final_status = "partial"
+            final_msg = "Publicação parcial (verifique detalhes por plataforma)"
+        else:
+            final_status = str(it.get("status") or "scheduled")
+            final_msg = note
+
+        it["results"] = results
+        it["status"] = final_status
+        it["progress_msg"] = final_msg
+
+    updated = _update_item(item_id, _apply, profile_id=prof.id)
+    if updated is None:
+        raise ValueError(f"Agendamento '{item_id}' não encontrado.")
+    return updated
 
 
 class SchedulerEngine:

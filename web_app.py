@@ -51,6 +51,7 @@ from src.scheduler import (
     ensure_autopilot_slots,
     get_autopilot_config,
     list_agenda,
+    mark_platform_done,
     publish_schedule_item,
     save_autopilot_config,
 )
@@ -527,6 +528,7 @@ HTML_PAGE = """<!DOCTYPE html>
           <button class="btn-sec" onclick="openCurrentFolder()">📂 Abrir pasta</button>
           <button class="btn-sec" onclick="quickScheduleCurrent()">📅 Agendar este vídeo</button>
           <button class="btn-sec" onclick="copyCaptionCurrent()">📋 Copiar legenda</button>
+          <button class="btn-sec" onclick="openTikTokStudioCurrent()">🌐 TikTok Studio</button>
           <button class="btn-sec" onclick="copyKwaiCurrent()">🧡 Kwai</button>
         </div>
         <div style="width:100%;margin-top:16px;">
@@ -1194,6 +1196,19 @@ HTML_PAGE = """<!DOCTYPE html>
     alert("Título, descrição e hashtags copiados! É só colar no TikTok.");
   }
 
+  async function openTikTokStudioCurrent() {
+    if (!currentVideo) return;
+    const text = (currentVideo.kwai_caption || currentVideo.title).replace(/\\s*#kwai\\b/gi, "").trim();
+    try { await navigator.clipboard.writeText(text); } catch (_) {}
+    await fetch("/api/open-folder", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({folder: currentVideo.folder, profile_id: activeProfileId})
+    });
+    window.open("https://www.tiktok.com/tiktokstudio/upload", "_blank");
+    alert("Legenda + hashtags copiadas! A pasta com o vídeo selecionado e o TikTok Studio foram abertos — arraste o MP4, dê Ctrl+V e clique em Agendar.");
+  }
+
   async function copyKwaiCurrent() {
     if (!currentVideo) return;
     await navigator.clipboard.writeText(currentVideo.kwai_caption || currentVideo.title);
@@ -1359,6 +1374,15 @@ HTML_PAGE = """<!DOCTYPE html>
             ? `<div style="font-size:11.5px;color:var(--muted);margin-top:4px;">${it.progress_msg}</div>`
             : "");
 
+      const fullCaption = ((it.title || "") + "\\n\\n" + (it.description || "") + "\\n\\n" + (it.hashtags || []).join(" ")).trim();
+      const ttResult = (it.results || {}).tiktok;
+      const ttPending = (it.platforms || []).includes("tiktok") && !(ttResult && ttResult.ok) && !!it.folder;
+      const ttButtons = ttPending
+        ? `<button class="btn-sec" title="Copia legenda, seleciona o MP4 na pasta e abre o agendamento nativo do TikTok Studio" onclick='openTikTokStudioAgenda(${JSON.stringify(it.folder)}, ${JSON.stringify(fullCaption)}, ${JSON.stringify(it.scheduled_at.replace("T", " "))})'>🌐 TikTok Studio</button>
+           <button class="btn-sec" ${isBusy ? "disabled" : ""} title="Envia agora pela API só para o TikTok (sem mexer no YouTube)" onclick='sendTikTokOnly(${JSON.stringify(it.id)}, ${JSON.stringify(fullCaption)})'>🎵 Enviar p/ TikTok</button>
+           <button class="btn-sec" title="Marca o TikTok como já agendado/postado para o Piloto Automático não reenviar" onclick="markTikTokOk('${it.id}')">✅ TikTok OK</button>`
+        : "";
+
       return `
         <div class="list-item">
           <div style="flex:1;min-width:240px;">
@@ -1368,7 +1392,8 @@ HTML_PAGE = """<!DOCTYPE html>
             ${progressBlock}
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button class="btn-sec" onclick='copyAgendaCaption(${JSON.stringify((it.title || "") + "\\n\\n" + (it.description || "") + "\\n\\n" + (it.hashtags || []).join(" "))})'>📋 Legenda</button>
+            <button class="btn-sec" onclick='copyAgendaCaption(${JSON.stringify(fullCaption)})'>📋 Legenda</button>
+            ${ttButtons}
             <button class="btn-sec" ${isBusy ? "disabled" : ""} onclick="publishNow('${it.id}')">▶ Publicar agora</button>
             <button class="btn-sec btn-danger" onclick="deleteAgenda('${it.id}')">🗑️</button>
           </div>
@@ -1380,6 +1405,40 @@ HTML_PAGE = """<!DOCTYPE html>
   async function copyAgendaCaption(text) {
     await navigator.clipboard.writeText((text || "").trim());
     alert("Descrição e hashtags copiadas! É só colar no TikTok ou Kwai.");
+  }
+
+  async function openTikTokStudioAgenda(folder, caption, scheduledLabel) {
+    try { await navigator.clipboard.writeText((caption || "").trim()); } catch (_) {}
+    await fetch("/api/open-folder", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({folder, profile_id: activeProfileId})
+    });
+    window.open("https://www.tiktok.com/tiktokstudio/upload", "_blank");
+    alert(`Legenda + hashtags copiadas e pasta do vídeo aberta!\\n\\nNo TikTok Studio: arraste o video_final.mp4, dê Ctrl+V na legenda e agende para ${scheduledLabel}.\\nDepois clique em "✅ TikTok OK" aqui na agenda!`);
+  }
+
+  async function sendTikTokOnly(id, caption) {
+    if (!confirm("Enviar este vídeo agora somente para o TikTok (sem mexer no YouTube)?")) return;
+    try { await navigator.clipboard.writeText((caption || "").trim()); } catch (_) {}
+    const res = await fetch("/api/agenda/publish-platform", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({id, platform: "tiktok", profile_id: activeProfileId})
+    });
+    if (!res.ok) { alert("Erro: " + await res.text()); return; }
+    alert("Enviando para o TikTok! A legenda + hashtags já foram copiadas para o seu Ctrl+V.");
+    setTimeout(loadAgenda, 1200);
+  }
+
+  async function markTikTokOk(id) {
+    const res = await fetch("/api/agenda/mark-platform-ok", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({id, platform: "tiktok", note: "Agendado no TikTok Studio", profile_id: activeProfileId})
+    });
+    if (!res.ok) { alert("Erro: " + await res.text()); return; }
+    loadAgenda();
   }
 
   async function publishNow(id) {
@@ -1933,6 +1992,38 @@ class StudioHandler(BaseHTTPRequestHandler):
                 daemon=True,
             ).start()
             self._send_json({"ok": True})
+            return
+
+        if self.path == "/api/agenda/publish-platform":
+            item_id = str(payload.get("id") or "")
+            platform = str(payload.get("platform") or "").strip().lower()
+            threading.Thread(
+                target=publish_schedule_item,
+                kwargs={
+                    "item_id": item_id,
+                    "force_now": True,
+                    "on_log": JOB.log_only,
+                    "on_progress": JOB.progress,
+                    "on_state_change": JOB.set_external_running,
+                    "profile_id": profile_id,
+                    "only_platform": platform,
+                },
+                daemon=True,
+            ).start()
+            self._send_json({"ok": True})
+            return
+
+        if self.path == "/api/agenda/mark-platform-ok":
+            try:
+                updated = mark_platform_done(
+                    item_id=str(payload.get("id") or ""),
+                    platform=str(payload.get("platform") or ""),
+                    note=str(payload.get("note") or "Agendado manualmente"),
+                    profile_id=profile_id,
+                )
+                self._send_json(updated)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
             return
 
         if self.path == "/api/accounts/youtube/connect":
