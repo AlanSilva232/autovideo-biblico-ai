@@ -64,11 +64,41 @@ def _save_jpeg_bytes(raw_bytes: bytes, output_path: Path, trim_bottom_ratio: flo
 # =============================================================================
 # 0. FOOOCUS-API (Google Colab GPU T4 grátis — Juggernaut XL + estilos Fooocus)
 # =============================================================================
+# Nota: os presets nativos do Fooocus usam slugs exatos (ex: "sai-3d-model").
+# Para "3d", removemos "Fooocus V2 / Enhance / Masterpiece" porque eles empurram
+# o Juggernaut XL de volta para fotorrealismo!
 FOOOCUS_STYLE_MAP: dict[str, list[str]] = {
-    "ilustracao": ["Fooocus V2", "Fooocus Enhance", "Fooocus Masterpiece", "SAI Fantasy Art"],
-    "realista": ["Fooocus V2", "Fooocus Photograph", "Fooocus Sharp", "SAI Cinematic"],
-    "3d": ["Fooocus V2", "SAI 3D Model", "Fooocus Enhance", "Fooocus Masterpiece"],
-    "pintura": ["Fooocus V2", "Artstyle Renaissance", "Fooocus Masterpiece"],
+    "ilustracao": ["Fooocus V2", "sai-fantasy-art"],
+    "realista": ["Fooocus V2", "Fooocus Photograph", "Fooocus Sharp", "sai-cinematic"],
+    "3d": ["sai-3d-model"],
+    "pintura": ["artstyle-renaissance"],
+}
+
+FOOOCUS_STYLE_PREFIX: dict[str, str] = {
+    "3d": (
+        "3D Pixar Disney animated movie still, DreamWorks CGI 3D animation, "
+        "stylized 3D animated characters with expressive large eyes and smooth stylized features, "
+        "vibrant cinematic 3D lighting, Octane render, "
+    ),
+    "ilustracao": (
+        "epic semi-realistic biblical digital illustration, painterly brushstrokes, "
+        "golden divine light rays, storybook concept art, "
+    ),
+    "pintura": (
+        "dramatic classical Renaissance oil painting on canvas, visible rich oil brushstrokes, "
+        "Caravaggio chiaroscuro golden lighting, "
+    ),
+    "realista": "",
+}
+
+FOOOCUS_STYLE_NEGATIVE: dict[str, str] = {
+    "3d": (
+        "photorealistic, realistic photo, live action, real human, real actor, "
+        "realistic skin pores, DSLR photograph, film photography, 2d flat drawing, "
+    ),
+    "ilustracao": "photograph, live action, DSLR, raw photo, ",
+    "pintura": "photograph, live action, DSLR, 3d render, cgi, ",
+    "realista": "cartoon, anime, 3d render, illustration, painting, ",
 }
 
 FOOOCUS_NEGATIVE_PROMPT = (
@@ -129,18 +159,24 @@ def _download_fooocus_image(
 
     style_key = (config.visual_style or "3d").strip().lower()
     style_selections = FOOOCUS_STYLE_MAP.get(style_key, FOOOCUS_STYLE_MAP["3d"])
+    style_prefix = FOOOCUS_STYLE_PREFIX.get(style_key, "")
+    style_neg = FOOOCUS_STYLE_NEGATIVE.get(style_key, "")
+    full_prompt = f"{style_prefix}{scene.image_prompt}".strip()
+    full_negative = f"{style_neg}{FOOOCUS_NEGATIVE_PROMPT}".strip()
+    # CFG mais alto (6.5) no modo 3D/pintura obriga o Juggernaut XL a obedecer o estilo estilizado
+    cfg_scale = 6.5 if style_key in ("3d", "pintura") else 4.0
     seed = int(hashlib.md5(f"{scene.index}-{scene.image_prompt}".encode("utf-8")).hexdigest()[:8], 16) % 2_000_000_000
 
     payload = {
-        "prompt": scene.image_prompt,
-        "negative_prompt": FOOOCUS_NEGATIVE_PROMPT,
+        "prompt": full_prompt,
+        "negative_prompt": full_negative,
         "style_selections": style_selections,
         "performance_selection": config.fooocus_performance or "Speed",
         "aspect_ratios_selection": "768*1344",
         "image_number": 1,
         "image_seed": seed,
         "sharpness": 2.0,
-        "guidance_scale": 4.0,
+        "guidance_scale": cfg_scale,
         "refiner_model_name": "None",
         "save_meta": False,
         "require_base64": True,
