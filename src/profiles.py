@@ -97,10 +97,10 @@ NICHE_TEMPLATES: dict[str, dict[str, Any]] = {
         "top_badge_hint": "Referência bíblica curta (ex: Daniel 6:16-23)",
         "default_hashtags": ["#historiasbiblicas", "#biblia", "#fe", "#shorts"],
         "cta_examples": [
-            "Se essa história fortaleceu sua fé, compartilhe com alguém que precisa ouvir isso hoje.",
-            "Qual detalhe dessa passagem mais tocou você? Escreva nos comentários.",
-            "Salve este vídeo para lembrar dessa lição nos dias difíceis.",
-            "Envie para um amigo que está enfrentando uma batalha hoje.",
+            "Se essa passagem fortaleceu a sua fé, siga o canal para mais histórias bíblicas como essa todos os dias.",
+            "Ainda existem muitas histórias pouco conhecidas na Bíblia que vão te surpreender — siga o canal para não perder a próxima.",
+            "Salve este vídeo para os dias difíceis e siga o canal para acompanhar uma nova história de fé a cada episódio.",
+            "Envie para alguém que precisa ouvir essa palavra hoje e siga o canal para mais histórias das Escrituras.",
         ],
     },
     "terror": {
@@ -126,10 +126,10 @@ NICHE_TEMPLATES: dict[str, dict[str, Any]] = {
         "top_badge_hint": "Rótulo curto opcional (ex: RELATO #14 ou 03:14 AM) ou vazio",
         "default_hashtags": ["#terror", "#historiadeterror", "#sombrio", "#suspense", "#shorts"],
         "cta_examples": [
-            "Você teria coragem de ficar lá até amanhecer? Comente abaixo.",
-            "Mande este vídeo para alguém que ama histórias de terror à noite.",
-            "Se você notou o detalhe escondido no final, escreva nos comentários.",
-            "Salve este vídeo — e siga o canal se quiser ouvir o próximo relato sombrio.",
+            "Se você gosta de relatos que tiram o sono, siga o canal para mais histórias sombrias como essa.",
+            "Não ouça o próximo sozinho: siga o canal que um novo relato arrepiante já está chegando.",
+            "Você teria coragem de entrar lá? Comente abaixo e siga o canal para mais histórias de terror e suspense.",
+            "Se você notou o detalhe escondido no final, escreva nos comentários e siga o canal para o próximo relato.",
         ],
     },
     "misterio": {
@@ -154,9 +154,9 @@ NICHE_TEMPLATES: dict[str, dict[str, Any]] = {
         "top_badge_hint": "Data ou local curto do caso (ex: ATLÂNTICO • 1872)",
         "default_hashtags": ["#misterio", "#historiasreais", "#enigmas", "#suspense", "#shorts"],
         "cta_examples": [
-            "Qual é a sua teoria sobre o que realmente aconteceu? Comente abaixo.",
-            "Compartilhe com quem adora mistérios reais sem explicação.",
-            "Salve este vídeo e siga o canal para o próximo caso inexplicável.",
+            "O mundo está cheio de enigmas que quase ninguém conhece — siga o canal para descobrir o próximo mistério.",
+            "Qual é a sua teoria? Escreva nos comentários e siga o canal para mais histórias reais inexplicáveis.",
+            "Compartilhe com quem adora mistérios reais e siga o canal para não perder o próximo caso.",
         ],
     },
     "autoajuda": {
@@ -181,9 +181,9 @@ NICHE_TEMPLATES: dict[str, dict[str, Any]] = {
         "top_badge_hint": "Tag curta opcional (ex: LIÇÃO ESTOICA) ou vazio",
         "default_hashtags": ["#estoicismo", "#autoajuda", "#mentalidade", "#disciplina", "#shorts"],
         "cta_examples": [
-            "Salve este vídeo para reassistir no dia em que pensar em desistir.",
-            "Qual frase mais fez sentido para o momento que você vive hoje? Comente.",
-            "Envie para alguém que precisa ouvir esse lembrete hoje.",
+            "Se essa reflexão fez sentido hoje, siga o canal para mais lições de força mental e sabedoria todos os dias.",
+            "Salve este vídeo para os momentos difíceis e siga o canal para evoluir um pouco mais a cada história.",
+            "Envie para alguém que precisa ouvir esse lembrete hoje e siga o canal para a próxima reflexão.",
         ],
     },
     "livre": {
@@ -207,9 +207,9 @@ NICHE_TEMPLATES: dict[str, dict[str, Any]] = {
         "top_badge_hint": "Etiqueta curta opcional no topo ou vazio",
         "default_hashtags": ["#historias", "#narracao", "#cinema", "#shorts"],
         "cta_examples": [
-            "O que você achou dessa história? Escreva nos comentários.",
-            "Salve este vídeo e compartilhe com alguém que vai gostar.",
-            "Siga o canal para mais histórias como esta.",
+            "Se essa história prendeu você até o final, siga o canal para mais histórias como essa.",
+            "Compartilhe com alguém que vai gostar e siga o canal para não perder a próxima história.",
+            "O que você achou desse desfecho? Comente abaixo e siga o canal para mais histórias incríveis como essa.",
         ],
     },
 }

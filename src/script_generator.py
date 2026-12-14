@@ -159,11 +159,11 @@ HOOK_FORMULAS: list[dict[str, str]] = [
 
 
 CTA_VARIATIONS: list[str] = [
-    "Envie este vídeo para alguém que precisa ouvir isso hoje e siga para mais histórias como essa.",
-    "Me conte nos comentários qual parte dessa história mais marcou você e siga para mais histórias como essa.",
-    "Salve este vídeo para assistir novamente nos dias difíceis e acompanhe para a próxima história.",
-    "Siga o perfil agora para descobrir a próxima história poderosa que quase ninguém conta com essa profundidade.",
-    "Compartilhe esta mensagem com alguém especial e siga para não perder as próximas histórias como essa.",
+    "Se essa passagem fortaleceu a sua fé, siga o canal para mais histórias bíblicas como essa todos os dias.",
+    "Ainda existem muitas histórias pouco conhecidas na Bíblia que vão te surpreender — siga o canal para não perder a próxima.",
+    "Salve este vídeo para os dias difíceis e siga o canal para acompanhar uma nova história de fé a cada episódio.",
+    "Envie para alguém que precisa ouvir essa palavra hoje e siga o canal para mais histórias das Escrituras.",
+    "Me conte nos comentários o que mais tocou você nessa passagem e siga o canal para mais histórias como essa.",
 ]
 
 
