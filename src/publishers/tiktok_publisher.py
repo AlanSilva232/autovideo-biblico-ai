@@ -236,9 +236,16 @@ def upload_to_tiktok(
     access_token = _get_valid_access_token(credentials_dir)
 
     video_size = video_path.stat().st_size
-    # TikTok recomenda chunks entre 5MB e 64MB (para vídeos <= 15MB, envia em 1 único chunk!)
-    chunk_size = video_size if video_size <= 20 * 1024 * 1024 else 10 * 1024 * 1024
-    total_chunks = max(1, math.ceil(video_size / chunk_size))
+    # Regra oficial TikTok Content Posting API v2:
+    # - Vídeos até 64 MB vão em 1 único chunk (evita erro 400 de chunk final < 5 MB).
+    # - Acima de 64 MB: total_chunk_count = floor(video_size / chunk_size) e o último chunk absorve o resto.
+    max_single_chunk = 64 * 1024 * 1024
+    if video_size <= max_single_chunk:
+        chunk_size = video_size
+        total_chunks = 1
+    else:
+        chunk_size = 10 * 1024 * 1024
+        total_chunks = max(1, video_size // chunk_size)
 
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -274,7 +281,8 @@ def upload_to_tiktok(
         }
 
     init_resp = requests.post(init_url, headers=headers, json=init_body, timeout=30)
-    init_resp.raise_for_status()
+    if init_resp.status_code >= 400:
+        raise RuntimeError(f"TikTok API HTTP {init_resp.status_code}: {init_resp.text[:300]}")
     init_json = init_resp.json()
     err = init_json.get("error") or {}
     if err.get("code") and err.get("code") != "ok":
@@ -286,11 +294,12 @@ def upload_to_tiktok(
     if not upload_url:
         raise RuntimeError(f"TikTok não retornou upload_url: {init_json}")
 
-    # Envia o MP4 em chunks exatos via PUT
+    # Envia o MP4 em chunks exatos via PUT (último chunk absorve eventual resto se > 64 MB)
     with open(video_path, "rb") as f:
         offset = 0
-        while offset < video_size:
-            chunk = f.read(chunk_size)
+        for chunk_idx in range(total_chunks):
+            read_len = (video_size - offset) if (chunk_idx == total_chunks - 1) else chunk_size
+            chunk = f.read(read_len)
             if not chunk:
                 break
             end_byte = offset + len(chunk) - 1
@@ -299,7 +308,7 @@ def upload_to_tiktok(
                 "Content-Length": str(len(chunk)),
                 "Content-Range": f"bytes {offset}-{end_byte}/{video_size}",
             }
-            put_resp = requests.put(upload_url, headers=put_headers, data=chunk, timeout=120)
+            put_resp = requests.put(upload_url, headers=put_headers, data=chunk, timeout=180)
             if put_resp.status_code not in (200, 201, 206):
                 raise RuntimeError(f"Erro no upload de chunk TikTok ({put_resp.status_code}): {put_resp.text[:200]}")
             offset += len(chunk)

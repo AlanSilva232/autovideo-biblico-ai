@@ -381,7 +381,12 @@ def compose_video(
             if (show_badge and bible_reference)
             else None
         )
-        watermark = _make_channel_watermark(config.channel_name, config.channel_handle, config.video_width)
+        show_wm = bool(getattr(config, "show_watermark", False))
+        watermark = (
+            _make_channel_watermark(config.channel_name, config.channel_handle, config.video_width)
+            if show_wm
+            else None
+        )
         badge_y = 58
         watermark_y = 166 if badge is not None else 66
         caption_y = int(config.video_height * 0.66)

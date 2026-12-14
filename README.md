@@ -8,10 +8,15 @@ Estúdio completo em Python para criação, renderização e agendamento automá
 
 ## Principais Recursos
 
-- **Perfis & Nichos Isolados (`🎭 Perfis & Nichos`):**
-  - Crie quantos canais quiser pelo Painel Web (`CRIAR_VIDEO.bat`), cada um com pasta de vídeos, `historico.json`, `agenda.json`, `piloto_config.json` e **contas YouTube/TikTok próprias** em `profiles/<id>/`.
+- **Interface Minimalista em 3 Abas ([`web/index.html`](web/index.html)):**
+  - **`🎬 Criar`**: alterna entre **Vídeo Único** (com *Resumir História* e *Opções avançadas* recolhidos) e **Lote Semanal (Fooocus)**.
+  - **`📅 Postagens`**: lista todos os **🎵 Pendentes no TikTok** (com botões 1-clique **🌐 TikTok Studio**, **🎵 Enviar API** e **✅ OK**) + **📋 Fila de Agendamentos** filtrável.
+  - **`⚙️ Canais & Contas`**: gerencia perfis/nichos isolados e conexões YouTube/TikTok por canal.
+- **Perfis & Nichos Isolados:**
+  - Crie quantos canais quiser pelo Painel Web (`CRIAR_VIDEO.bat`), cada um com pasta de vídeos nomeada pelo título da história, `historico.json`, `agenda.json`, `piloto_config.json` e **contas YouTube/TikTok próprias** em `profiles/<id>/`.
   - O perfil padrão **`biblico` (Contos Religiosos)** preserva integralmente `output/` e `credentials/`.
   - Modelos prontos: **📖 Histórias Bíblicas**, **👻 Terror & Sombrio**, **🕵️ Mistério & Histórias Reais**, **🧠 Autoajuda & Estoicismo** e **✨ Personalizado / Livre**.
+  - Vídeos limpos sem marca d'água e com encerramento neutro (*"para mais histórias como essa"*), reutilizáveis em qualquer canal/plataforma.
 - **Modo "Resumir História / Texto Livre":**
   - Cole qualquer conto, resumo de livro/filme, notícia ou roteiro base no Painel Web (ou via `--source-file` no terminal) para a IA adaptar em 6 cenas cinematográficas no tom do perfil ativo.
 - **12 Imagens por Vídeo (`VISUAL_SHOTS_PER_SCENE=2`):**
@@ -24,7 +29,7 @@ Estúdio completo em Python para criação, renderização e agendamento automá
 - **5 Climas de Trilha Sonora Instrumental (100% livre de direitos autorais):**
   - `celestial` (orquestral/harpa), `terror` (drone grave frígio + batimento cardíaco + sinos sombrios), `tensao` (suspense investigativo), `calmo` (autoajuda/estoicismo) e `epico` — além de suporte a músicas próprias em `assets/music/<clima>/` ou `assets/music/`.
 - **Publicação & Agendamento:**
-  - **YouTube Shorts** (YouTube Data API v3 com agendamento nativo `publishAt`), **TikTok** (Content Posting API v2 `inbox`/`direct` + cópia 1-clique da legenda) e **Kwai** (pacote `kwai_pronto.txt`).
+  - **YouTube Shorts** (YouTube Data API v3 com agendamento nativo `publishAt`), **TikTok** (Content Posting API v2 com upload em bloco único até 64 MB + fluxo 1-clique para **TikTok Studio** + lista de vídeos pendentes) e **Kwai** (pacote `kwai_pronto.txt`).
 
 ---
 
@@ -69,17 +74,17 @@ Copy-Item .env.example .env
 
 ## Como Usar
 
-### 1. Painel Web Completo (Recomendado)
+### 1. Painel Web Minimalista (Recomendado)
 Dê duplo clique em **`CRIAR_VIDEO.bat`** (abre `http://127.0.0.1:8765`):
-- Use o seletor **Canal / Perfil ativo** no topo para alternar entre seus canais ou clique em **➕ Novo Perfil / Nicho**.
+- Troque de canal no seletor do topo ou crie novos perfis na aba **⚙️ Canais & Contas**.
 - Para gerar a semana inteira com **Fooocus no Colab**:
   1. Suba [`fooocus_colab_api.ipynb`](fooocus_colab_api.ipynb) no [Google Colab](https://colab.research.google.com) com **GPU T4**.
   2. Execute a Célula 1 e a Célula 2 e copie o link `https://xxxx.trycloudflare.com`.
-  3. Cole na aba **📦 Lote Semanal** do painel, clique em **🔍 Testar Conexão** e depois em **📦 GERAR SEMANA INTEIRA + AGENDAR**.
+  3. Na aba **🎬 Criar**, selecione **📦 Lote Semanal (Fooocus)**, cole o link, clique em **🔍 Testar** e depois em **📦 GERAR SEMANA + AGENDAR**.
+- Depois abra a aba **📅 Postagens** para ver todos os vídeos prontos pendentes no TikTok e enviar via API ou agendar em 1 clique no **TikTok Studio**.
 
 ### 2. Piloto Automático em Segundo Plano
 - **`PILOTO_AUTOMATICO.bat`**: mantém o agendador ativo em segundo plano para todos os perfis configurados.
-- **`INSTALAR_INICIO_WINDOWS.bat`** / **`REMOVER_INICIO_WINDOWS.bat`**: ativa ou remove a inicialização automática com o Windows.
 - Guia detalhado de OAuth: [`GUIA_CONTAS_YOUTUBE_TIKTOK_KWAI.md`](GUIA_CONTAS_YOUTUBE_TIKTOK_KWAI.md).
 
 ### 3. Linha de Comando (CLI)
@@ -93,9 +98,6 @@ Dê duplo clique em **`CRIAR_VIDEO.bat`** (abre `http://127.0.0.1:8765`):
 
 # Resumir uma história a partir de um arquivo .txt no clima de terror
 .\.venv\Scripts\python.exe main.py "O Elevador das 3h14" --profile contos_sombrios --source-file historia.txt
-
-# Preparar lote semanal retomável via CLI (exporta fila JSON/CSV + agenda sem duplicar)
-.\.venv\Scripts\python.exe main.py --batch-week --days 7 --times 12:00,19:00
 ```
 
 ---

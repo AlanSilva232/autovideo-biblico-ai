@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -35,9 +36,11 @@ class PipelineResult:
     total_words: int
 
 
-def _slugify(text: str, max_len: int = 40) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9]+", "-", text.lower()).strip("-")
-    return (slug[:max_len] or "historia-biblica").strip("-")
+def _slugify(text: str, max_len: int = 48) -> str:
+    nfkd = unicodedata.normalize("NFKD", (text or "").strip().lower())
+    ascii_text = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_text).strip("-")
+    return (slug[:max_len] or "historia").strip("-")
 
 
 def _now_iso() -> str:
@@ -254,15 +257,14 @@ def run_video_pipeline(
     history_path = config.output_dir / "historico.json"
     style_preset = get_visual_style(config.visual_style)
 
+    auto_created_dir = project_dir is None
+    auto_timestamp = ""
     if project_dir is None:
-        # Comportamento antigo: pasta nova por execução. O tópico é resolvido
-        # dentro de prepare_video_project; para o nome da pasta usamos o tópico
-        # informado ou um rótulo genérico quando ele será sorteado.
         label = (topic or "").strip() or (
             (source_text or "").strip().splitlines()[0][:40] if (source_text or "").strip() else "historia"
         )
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        project_dir = config.output_dir / f"{timestamp}_{_slugify(label)}"
+        auto_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        project_dir = config.output_dir / f"{auto_timestamp}_{_slugify(label)}"
     project_dir = Path(project_dir)
     project_dir.mkdir(parents=True, exist_ok=True)
 
@@ -278,6 +280,19 @@ def run_video_pipeline(
         source_text=source_text,
     )
     clean_topic = script.topic or (topic or "").strip()
+
+    # Se a pasta foi criada automaticamente (sem nome definido antes do roteiro),
+    # renomeia usando o título real da história para facilitar identificar no Explorer!
+    if auto_created_dir and script.title:
+        desired_name = f"{auto_timestamp}_{_slugify(script.title)}"
+        desired_dir = project_dir.parent / desired_name
+        if desired_dir != project_dir and not desired_dir.exists():
+            try:
+                project_dir.rename(desired_dir)
+                project_dir = desired_dir
+                script_json_path = project_dir / SCRIPT_FILENAME
+            except OSError:
+                pass
 
     final_video_path = project_dir / "video_final.mp4"
     srt_path = project_dir / "legendas.srt"

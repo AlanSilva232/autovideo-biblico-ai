@@ -680,6 +680,153 @@ def mark_platform_done(
     return updated
 
 
+def mark_folder_platform_done(
+    folder: str,
+    platform: str = "tiktok",
+    note: str = "Agendado no TikTok Studio",
+    profile_id: str | None = None,
+) -> dict[str, Any]:
+    """Marca uma pasta de vídeo pronto como concluída em uma plataforma (esteja ela na agenda ou avulsa)."""
+    plat = (platform or "").strip().lower()
+    if plat not in VALID_PLATFORMS:
+        raise ValueError(f"Plataforma inválida: {platform}")
+
+    clean_folder = (folder or "").strip()
+    if not clean_folder:
+        raise ValueError("Informe a pasta do vídeo.")
+
+    prof, out_dir, ag_path, _ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
+    matching = [it for it in list_agenda(profile_id=prof.id) if it.get("folder") == clean_folder]
+    if matching:
+        last_updated = matching[0]
+        for it in matching:
+            last_updated = mark_platform_done(
+                item_id=str(it["id"]),
+                platform=plat,
+                note=note,
+                profile_id=prof.id,
+            )
+        return last_updated
+
+    meta = _read_video_metadata(clean_folder, output_dir=out_dir)
+    now_iso = _local_now().strftime("%Y-%m-%dT%H:%M")
+    record: dict[str, Any] = {
+        "id": uuid.uuid4().hex[:10],
+        "profile_id": prof.id,
+        "source": "manual_studio",
+        "slot_key": None,
+        "scheduled_at": now_iso,
+        "platforms": [plat],
+        "folder": clean_folder,
+        "topic": meta["topic"],
+        "title": meta["title"],
+        "description": meta["description"],
+        "hashtags": meta["hashtags"],
+        "bible_reference": meta["bible_reference"],
+        "status": "published",
+        "progress_pct": 100,
+        "progress_msg": note,
+        "results": {plat: {"ok": True, "manual": True, "note": note}},
+        "created_at": _local_now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    with _STATE_LOCK:
+        items = _load_json(ag_path, [])
+        if not isinstance(items, list):
+            items = []
+        items.append(record)
+        _write_agenda(items, ag_path)
+    return record
+
+
+def clear_failed_empty_agenda(profile_id: str | None = None) -> int:
+    """Remove itens antigos com status 'failed' sem vídeo gerado (folder vazio) para limpar a agenda."""
+    _prof, _out_dir, ag_path, _ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
+    with _STATE_LOCK:
+        items = _load_json(ag_path, [])
+        if not isinstance(items, list):
+            return 0
+        kept = [it for it in items if not (it.get("status") == "failed" and not it.get("folder"))]
+        removed = len(items) - len(kept)
+        if removed > 0:
+            _write_agenda(kept, ag_path)
+        return removed
+
+
+def list_pending_tiktok_videos(profile_id: str | None = None) -> list[dict[str, Any]]:
+    """
+    Lista TODOS os vídeos prontos (video_final.mp4) do perfil que ainda NÃO foram postados/agendados
+    no TikTok — incluindo tanto os da agenda semanal quanto vídeos gerados avulsos!
+    """
+    prof, out_dir, _ag_path, _ap_path, _cred_dir = _resolve_profile_ctx(profile_id)
+    if not out_dir.exists():
+        return []
+
+    agenda_items = list_agenda(profile_id=prof.id)
+    by_folder: dict[str, list[dict[str, Any]]] = {}
+    for it in agenda_items:
+        f = str(it.get("folder") or "").strip()
+        if f:
+            by_folder.setdefault(f, []).append(it)
+
+    scheduled_pending: list[dict[str, Any]] = []
+    unscheduled_pending: list[dict[str, Any]] = []
+
+    for folder_path in sorted(out_dir.iterdir(), key=lambda p: p.name, reverse=True):
+        if not folder_path.is_dir():
+            continue
+        mp4 = folder_path / "video_final.mp4"
+        if not mp4.is_file() or mp4.stat().st_size <= 0:
+            continue
+
+        fname = folder_path.name
+        linked = by_folder.get(fname, [])
+
+        # Se qualquer registro desse vídeo já marcou tiktok.ok == True, não está mais pendente
+        if any(bool(((it.get("results") or {}).get("tiktok") or {}).get("ok")) for it in linked):
+            continue
+
+        try:
+            meta = _read_video_metadata(fname, output_dir=out_dir)
+        except Exception:
+            continue
+
+        # Escolhe o item principal da agenda (preferindo o que tem youtube ou scheduled_at)
+        primary = next((it for it in linked if "tiktok" in (it.get("platforms") or [])), None) or (
+            linked[0] if linked else None
+        )
+        yt_ok = any(bool(((it.get("results") or {}).get("youtube") or {}).get("ok")) for it in linked)
+        tt_err = ""
+        for it in linked:
+            tt_res = (it.get("results") or {}).get("tiktok") or {}
+            if tt_res.get("error"):
+                tt_err = str(tt_res["error"])
+                break
+
+        hashtags = list(meta["hashtags"] or prof.default_hashtags or ["#shorts"])
+        caption = f"{meta['title']}\n\n{meta['description']}\n\n{' '.join(hashtags)}".strip()
+
+        entry = {
+            "folder": fname,
+            "title": meta["title"],
+            "bible_reference": meta["bible_reference"],
+            "caption": caption,
+            "size_mb": round(mp4.stat().st_size / (1024 * 1024), 2),
+            "in_agenda": primary is not None,
+            "agenda_id": primary.get("id") if primary else None,
+            "scheduled_at": primary.get("scheduled_at") if primary else "",
+            "agenda_status": primary.get("status") if primary else "unscheduled",
+            "youtube_ok": yt_ok,
+            "tiktok_error": tt_err,
+        }
+        if entry["scheduled_at"]:
+            scheduled_pending.append(entry)
+        else:
+            unscheduled_pending.append(entry)
+
+    scheduled_pending.sort(key=lambda x: str(x["scheduled_at"]))
+    return scheduled_pending + unscheduled_pending
+
+
 class SchedulerEngine:
     """Thread leve em segundo plano que mantém o Piloto Automático rodando nos horários fixos."""
 

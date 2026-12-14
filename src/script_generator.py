@@ -159,11 +159,11 @@ HOOK_FORMULAS: list[dict[str, str]] = [
 
 
 CTA_VARIATIONS: list[str] = [
-    "Envie este vídeo para alguém que está atravessando uma batalha silenciosa hoje, e siga {channel} para a próxima história.",
-    "Me conte nos comentários qual parte dessa história mais falou com você e acompanhe {channel} todos os dias.",
-    "Salve este vídeo para assistir novamente nos dias difíceis e siga {channel} para mais histórias de fé.",
-    "Siga {channel} agora para descobrir a próxima passagem bíblica poderosa que quase ninguém conta com essa profundidade.",
-    "Compartilhe esta mensagem de {channel} com alguém que precisa lembrar hoje que Deus nunca perdeu o controle.",
+    "Envie este vídeo para alguém que precisa ouvir isso hoje e siga para mais histórias como essa.",
+    "Me conte nos comentários qual parte dessa história mais marcou você e siga para mais histórias como essa.",
+    "Salve este vídeo para assistir novamente nos dias difíceis e acompanhe para a próxima história.",
+    "Siga o perfil agora para descobrir a próxima história poderosa que quase ninguém conta com essa profundidade.",
+    "Compartilhe esta mensagem com alguém especial e siga para não perder as próximas histórias como essa.",
 ]
 
 
@@ -264,7 +264,7 @@ def _build_system_prompt(
     custom_ctas = list(getattr(config, "cta_examples", []) or []) if config else []
     raw_cta = cta_variation or (random.choice(custom_ctas) if custom_ctas else random.choice(CTA_VARIATIONS))
     try:
-        cta = raw_cta.format(channel=channel_label)
+        cta = raw_cta.format(channel="o canal")
     except Exception:
         cta = raw_cta
 
@@ -300,7 +300,7 @@ def _build_system_prompt(
         )
         return f"""Você é um roteirista premiado especialista em vídeos verticais cinematográficos de altíssima retenção (TikTok, YouTube Shorts e Instagram Reels) em Português do Brasil.
 
-NICHO E DIRETRIZES DO CANAL ({channel_label} — {niche_key.upper()}):
+NICHO E DIRETRIZES DO CONTEÚDO ({niche_key.upper()}):
 {niche_desc}
 
 TOM E RITMO DA NARRAÇÃO:
@@ -318,6 +318,7 @@ DIREÇÃO DE ARTE OBRIGATÓRIA:
 
 PROIBIÇÕES ABSOLUTAS (NUNCA USE):
 - NUNCA comece o vídeo com cumprimentos, apresentações de canal ("Olá, bem-vindos...") ou clichês batidos como "Você sabia que", "Hoje vamos falar sobre", "Era uma vez" ou "Prepare-se para conhecer". Comece direto no gancho explosivo nos primeiros 2 segundos!
+- NUNCA fale o nome de nenhum canal nem @handle na narração — no encerramento use no máximo expressões neutras como "para mais histórias como essa".
 - NUNCA use emojis, asteriscos, rubricas ou títulos internos dentro de "narration".
 - NUNCA gere violência gráfica explícita, gore extremo ou conteúdo que viole políticas do YouTube/TikTok (mesmo no nicho de terror, foque em terror psicológico, suspense, atmosfera e reviravolta!).
 
@@ -371,7 +372,7 @@ PROIBIÇÕES ABSOLUTAS (NUNCA USE):
 - NUNCA comece o vídeo com cumprimentos, apresentações de canal ("Olá, bem-vindos ao canal...") ou clichês batidos como "Você sabia que", "Na Bíblia existe", "Hoje vamos falar sobre", "Era uma vez", "Prepare-se para conhecer" ou "Essa história bíblica". O vídeo DEVE começar direto no gancho explosivo nos primeiros 2 segundos!
 - NUNCA escreva frases telegráficas, robóticas ou curtas demais — desenvolva emoção, imagens mentais e ritmo humano.
 - NUNCA use emojis, asteriscos, rubricas, títulos internos ou números de versículos entre parênteses dentro de "narration".
-- NUNCA use "digite Amém" no encerramento — use naturalmente o convite final com a assinatura do canal indicada abaixo.
+- NUNCA use "digite Amém" nem mencione nome de canal ou @handle na narração — no encerramento use apenas um convite neutro (ex.: "para mais histórias como essa") conforme o convite indicado abaixo.
 
 REGRAS OBRIGATÓRIAS:
 1. Retorne APENAS um JSON válido, sem nenhum texto fora do JSON.
@@ -382,7 +383,7 @@ REGRAS OBRIGATÓRIAS:
    - Cena 3: Ponto de virada interior — fé, obediência, coragem ou estratégia inesperada diante do medo.
    - Cena 4: Clímax dramático — o instante exato da intervenção ou do livramento de Deus com riqueza sensorial.
    - Cena 5: Impacto imediato, consequência e transformação sobre o personagem e quem testemunhou.
-   - Cena 6 (Reflexão, Mensagem Final e Assinatura do Canal): Traga uma aplicação profunda e atual para a vida de quem está assistindo hoje, feche com uma frase memorável e conclua naturalmente com esta assinatura/convite do canal: "{cta}"
+   - Cena 6 (Reflexão e Mensagem Final): Traga uma aplicação profunda e atual para a vida de quem está assistindo hoje, feche com uma frase memorável e conclua naturalmente (SEM falar nome de canal) com este convite neutro: "{cta}"
 4. No campo "bible_reference", informe a passagem bíblica exata (ex: "2 Samuel 23:20").
 5. No campo "character_anchor", defina em INGLÊS a aparência visual fixa do protagonista principal (idade aproximada, rosto, cabelo/barba, cores e tecidos exatos da túnica/manto antigo e item marcante, ex.: "rugged Hebrew warrior in his 30s with dark beard, weathered olive wool cloak over cream linen tunic, leather belt, holding a wooden staff").
 6. Em cada "image_prompt", escreva em INGLÊS uma descrição visual cinematográfica (28 a 50 palavras) retratando EXATAMENTE aquela cena:

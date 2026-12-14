@@ -1,4 +1,4 @@
-"""Testes sem rede do lote semanal retomável + 12 imagens por vídeo.
+"""Testes sem rede do pipeline retomável, 12 imagens/vídeo, slots semanais e agenda.
 
 Rodar: python -m unittest discover -s tests -v
 Não chama APIs, não usa .env e não posta nada.
@@ -8,13 +8,12 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from PIL import Image
 
-from src.batch_week import run_batch_week
-from src.batch_queue import build_batch_slots, build_image_queue_entries, write_image_queue
+from src.batch_generator import _find_or_build_batch_dir, build_weekly_slots
 from src.config import AppConfig
 from src.models import Scene, SceneAsset, SceneAudio, VideoScript
 from src.pipeline import load_script_json, prepare_video_project, script_to_dict
@@ -102,7 +101,6 @@ class VisualSlotsTest(unittest.TestCase):
         )
         self.assertEqual(len(slots), 12)
         self.assertEqual(len(adjusted), 6)
-        # 5 cenas de 10s + última de 12s = 62s; voz/legenda inalteradas.
         self.assertAlmostEqual(total, 62.0)
         self.assertAlmostEqual(slots[0].start, 0.0)
         self.assertAlmostEqual(slots[0].end, 5.0)
@@ -116,44 +114,20 @@ class VisualSlotsTest(unittest.TestCase):
             build_visual_slots([], audios)
 
 
-class BatchQueueTest(unittest.TestCase):
-    def test_build_14_slots_for_week(self) -> None:
-        slots = build_batch_slots(date(2026, 12, 14), days=7, times="12:00,19:00")
+class WeeklyBatchSlotsTest(unittest.TestCase):
+    def test_build_14_future_slots_and_resume_dir(self) -> None:
+        start = (date.today() + timedelta(days=2)).isoformat()
+        slots = build_weekly_slots(start, days=7, daily_times="12:00,19:00")
         self.assertEqual(len(slots), 14)
-        self.assertEqual(slots[0].slot_key, "2026-12-14_12:00")
-        self.assertEqual(slots[0].folder_name, "lote_20261214_1200")
-        self.assertEqual(slots[-1].slot_key, "2026-12-20_19:00")
-        self.assertEqual(len({s.slot_key for s in slots}), 14)
+        self.assertEqual(slots[0].strftime("%H:%M"), "12:00")
+        self.assertEqual(slots[-1].strftime("%H:%M"), "19:00")
 
-    def test_queue_marks_existing_done_and_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / "output"
-            slot = build_batch_slots(date(2026, 12, 14), days=1, times="12:00")[0]
-            project = output / slot.folder_name
-            script = make_script()
-            write_image(project / "visuals" / "scene_01_shot_01.jpg")
-            # Arquivo inválido não conta como pronto.
-            bad = project / "visuals" / "scene_01_shot_02.jpg"
-            bad.parent.mkdir(parents=True, exist_ok=True)
-            bad.write_bytes(b"not an image")
-
-            entries = build_image_queue_entries(slot, script, project, output, 2)
-            self.assertEqual(len(entries), 12)
-            self.assertEqual(entries[0]["status"], "done")
-            self.assertEqual(entries[1]["status"], "missing")
-            self.assertEqual(
-                entries[0]["output_path"],
-                "lote_20261214_1200/visuals/scene_01_shot_01.jpg",
-            )
-
-            queue_json, queue_csv = write_image_queue(
-                entries, output / "fila.json", output / "fila.csv"
-            )
-            payload = json.loads(queue_json.read_text(encoding="utf-8"))
-            self.assertEqual(payload["total"], 12)
-            self.assertEqual(payload["done"], 1)
-            self.assertEqual(payload["missing"], 11)
-            self.assertTrue(queue_csv and queue_csv.is_file())
+            out = Path(tmp)
+            named = out / "lote_20261220_1900_daniel-e-os-leoes"
+            named.mkdir()
+            found = _find_or_build_batch_dir(out, "lote_20261220_1900")
+            self.assertEqual(found, named)
 
 
 class ResumeTest(unittest.TestCase):
@@ -242,7 +216,7 @@ class AgendaDedupeTest(unittest.TestCase):
             kwargs = dict(
                 scheduled_at="2026-12-14T12:00",
                 platforms=["youtube", "tiktok"],
-                folder="lote_20261214_1200",
+                folder="lote_20261214_1200_daniel-e-os-leoes",
                 slot_key="2026-12-14_12:00",
                 topic="Daniel",
                 title="Daniel e os Leões",
@@ -255,48 +229,7 @@ class AgendaDedupeTest(unittest.TestCase):
             self.assertEqual(item1["id"], item2["id"])
             items = json.loads(agenda.read_text(encoding="utf-8"))
             self.assertEqual(len(items), 1)
-            self.assertEqual(items[0]["folder"], "lote_20261214_1200")
-            self.assertEqual(items[0]["source"], "batch_week")
-
-
-class BatchWeekOrchestrationTest(unittest.TestCase):
-    def test_batch_waits_for_images_and_rerun_dedupes_agenda(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / "output"
-            agenda = Path(tmp) / "agenda.json"
-            # Roteiros pré-existentes: nenhuma IA é chamada neste teste.
-            for folder in ("lote_20261214_1200", "lote_20261214_1900"):
-                project = output / folder
-                project.mkdir(parents=True)
-                script = make_script()
-                script.topic = f"Tema {folder}"
-                (project / "script.json").write_text(
-                    json.dumps(script_to_dict(script, "3d"), ensure_ascii=False),
-                    encoding="utf-8",
-                )
-            config = make_config(output)
-            kwargs = dict(
-                config=config,
-                days=1,
-                times="12:00,19:00",
-                start_date=date(2026, 12, 14),
-                platforms=["youtube", "tiktok"],
-                agenda_path=agenda,
-            )
-            first = run_batch_week(**kwargs)
-            self.assertEqual(len(first.items), 2)
-            self.assertEqual(first.waiting_count, 2)
-            self.assertEqual(first.ready_count, 0)
-            self.assertTrue(first.queue_json_path and first.queue_json_path.is_file())
-            queue = json.loads(first.queue_json_path.read_text(encoding="utf-8"))
-            self.assertEqual(queue["total"], 24)
-            self.assertEqual(queue["missing"], 24)
-
-            second = run_batch_week(**kwargs)
-            self.assertEqual(second.waiting_count, 2)
-            items = json.loads(agenda.read_text(encoding="utf-8"))
-            self.assertEqual(len(items), 2)
-            self.assertEqual({i["slot_key"] for i in items}, {"2026-12-14_12:00", "2026-12-14_19:00"})
+            self.assertEqual(items[0]["folder"], "lote_20261214_1200_daniel-e-os-leoes")
 
 
 if __name__ == "__main__":

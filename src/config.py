@@ -85,6 +85,7 @@ class AppConfig:
     tone_instructions: str = ""
     music_mood: str = "celestial"
     show_top_badge: bool = True
+    show_watermark: bool = False
     default_hashtags: list[str] = field(default_factory=lambda: ["#historiasbiblicas", "#biblia", "#fe", "#shorts"])
     cta_examples: list[str] = field(default_factory=list)
     seed_topics: list[str] = field(default_factory=list)

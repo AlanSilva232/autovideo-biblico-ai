@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import threading
@@ -9,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from src.config import AppConfig
-from src.pipeline import run_video_pipeline
+from src.pipeline import _slugify, run_video_pipeline
 from src.publishers.kwai_packager import prepare_kwai_package
 from src.publishers.youtube_publisher import get_youtube_status
 from src.scheduler import (
@@ -196,6 +197,55 @@ class BatchJobState:
             }
 
 
+def _find_or_build_batch_dir(output_dir: Path, slot_prefix: str) -> Path:
+    """Reaproveita pasta já existente do mesmo slot (com ou sem título) para manter a retomada 100% intacta."""
+    if output_dir.exists():
+        for cand in sorted(output_dir.iterdir()):
+            if cand.is_dir() and (cand.name == slot_prefix or cand.name.startswith(f"{slot_prefix}_")):
+                return cand
+    return output_dir / slot_prefix
+
+
+def _attach_title_to_batch_dir(result: Any, slot_prefix: str, history_path: Path) -> None:
+    """Renomeia `lote_YYYYMMDD_HHMM` para `lote_YYYYMMDD_HHMM_<titulo>` após concluir o vídeo."""
+    cur_dir: Path = result.project_dir
+    title = (result.script.title or result.script.topic or "").strip()
+    if not title or cur_dir.name != slot_prefix:
+        return
+    slug = _slugify(title, max_len=44)
+    if not slug:
+        return
+    target_dir = cur_dir.parent / f"{slot_prefix}_{slug}"
+    if target_dir.exists():
+        return
+    try:
+        cur_dir.rename(target_dir)
+    except OSError:
+        return
+
+    old_str = str(cur_dir.resolve())
+    new_str = str(target_dir.resolve())
+    result.project_dir = target_dir
+    result.video_path = target_dir / result.video_path.name
+    result.srt_path = target_dir / result.srt_path.name
+    result.script_json_path = target_dir / result.script_json_path.name
+
+    # Atualiza caminho no historico.json se já gravado
+    if history_path.is_file():
+        try:
+            hist = json.loads(history_path.read_text(encoding="utf-8"))
+            if isinstance(hist, list):
+                changed = False
+                for item in hist:
+                    if isinstance(item, dict) and old_str in str(item.get("video_path", "")):
+                        item["video_path"] = str(item["video_path"]).replace(old_str, new_str)
+                        changed = True
+                if changed:
+                    history_path.write_text(json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+
 def _clear_empty_slot_collision(slot_key: str, profile_id: str | None = None) -> None:
     """Se já existir um slot vazio do piloto automático no mesmo horário, substitui pelo vídeo pronto do lote."""
     for item in list_agenda(profile_id=profile_id):
@@ -251,7 +301,8 @@ def run_weekly_batch(
 
             slot_iso = slot_dt.strftime("%Y-%m-%dT%H:%M")
             slot_key = slot_dt.strftime("%Y-%m-%d_%H:%M")
-            project_dir = profile.output_dir / f"lote_{slot_dt.strftime('%Y%m%d_%H%M')}"
+            slot_prefix = f"lote_{slot_dt.strftime('%Y%m%d_%H%M')}"
+            project_dir = _find_or_build_batch_dir(profile.output_dir, slot_prefix)
 
             # Configura cada vídeo herdando o perfil ativo (nicho, trilha, marca, cores) + voz alternada
             app_cfg = AppConfig.from_env(ROOT_DIR / ".env")
@@ -295,6 +346,8 @@ def run_weekly_batch(
                 )
                 if result.script.topic and result.script.topic not in reserved_topics:
                     reserved_topics.append(result.script.topic)
+
+                _attach_title_to_batch_dir(result, slot_prefix, profile.history_path)
 
                 _clear_empty_slot_collision(slot_key, profile_id=profile.id)
                 agenda_item, _action = upsert_batch_schedule_item(
