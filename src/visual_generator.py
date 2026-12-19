@@ -571,7 +571,16 @@ def _download_fooocus_image(
                 last_err = exc
                 if used_fs:
                     state["fooocus_faceswap_failed"] = True
+                    if on_status:
+                        on_status(
+                            f"⚠ Fooocus FaceSwap falhou ({str(exc)[:110]}); reduzindo para 1 adaptador (ImagePrompt)..."
+                        )
                     continue
+                state["fooocus_ip_unsupported"] = True
+                if on_status:
+                    on_status(
+                        f"⚠ Fooocus ImagePrompt falhou ({str(exc)[:110]}); seguindo com texto-para-imagem padrão..."
+                    )
                 break
 
     # 2) Caminho padrão / fallback: /v1/generation/text-to-image
