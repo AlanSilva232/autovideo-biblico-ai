@@ -17,6 +17,145 @@ DEFAULT_PROFILE_ID = "biblico"
 _PROFILES_LOCK = threading.Lock()
 
 
+SUPPORTED_LANGUAGES: dict[str, dict[str, Any]] = {
+    "pt-BR": {
+        "label": "🇧🇷 Português (Brasil)",
+        "flag": "🇧🇷",
+        "llm_name": "Português do Brasil",
+        "youtube_lang": "pt-BR",
+        "default_voice": "pt-BR-AntonioNeural",
+        "rotation_voices": ("pt-BR-AntonioNeural", "pt-BR-FranciscaNeural"),
+        "voices": [
+            {"id": "pt-BR-AntonioNeural", "label": "Antônio (Masculina Grave)"},
+            {"id": "pt-BR-FranciscaNeural", "label": "Francisca (Feminina Emotiva)"},
+            {"id": "pt-BR-ThalitaMultilingualNeural", "label": "Thalita (Feminina Moderna)"},
+        ],
+    },
+    "en-US": {
+        "label": "🇺🇸 English (US / Global)",
+        "flag": "🇺🇸",
+        "llm_name": "English (US)",
+        "youtube_lang": "en",
+        "default_voice": "en-US-ChristopherNeural",
+        "rotation_voices": ("en-US-ChristopherNeural", "en-US-AvaMultilingualNeural"),
+        "voices": [
+            {"id": "en-US-ChristopherNeural", "label": "Christopher (Deep Cinematic Male)"},
+            {"id": "en-US-AndrewMultilingualNeural", "label": "Andrew (Warm Storyteller Male)"},
+            {"id": "en-GB-RyanNeural", "label": "Ryan (British — Dark / Mystery / Stoic)"},
+            {"id": "en-US-AvaMultilingualNeural", "label": "Ava (Expressive Female)"},
+            {"id": "en-US-GuyNeural", "label": "Guy (Documentary Male)"},
+        ],
+    },
+    "es-ES": {
+        "label": "🇪🇸 Español",
+        "flag": "🇪🇸",
+        "llm_name": "Español neutro",
+        "youtube_lang": "es",
+        "default_voice": "es-ES-AlvaroNeural",
+        "rotation_voices": ("es-ES-AlvaroNeural", "es-ES-ElviraNeural"),
+        "voices": [
+            {"id": "es-ES-AlvaroNeural", "label": "Álvaro (Masculina Grave)"},
+            {"id": "es-MX-JorgeNeural", "label": "Jorge (Español Latino)"},
+            {"id": "es-ES-ElviraNeural", "label": "Elvira (Feminina Emotiva)"},
+        ],
+    },
+}
+
+
+NICHE_CTAS_BY_LANG: dict[str, dict[str, list[str]]] = {
+    "en-US": {
+        "biblico": [
+            "If this scripture strengthened your faith today, follow the channel for more Bible stories like this every day.",
+            "There are dozens of powerful untold stories in the Bible — follow the channel so you don't miss the next one.",
+            "Save this video for hard days and follow the channel for a new inspiring Bible story every day.",
+            "Share this with someone who needs encouragement today and follow the channel for more stories from Scripture.",
+        ],
+        "terror": [
+            "If you love eerie stories that keep you awake at night, follow the channel for more dark tales like this.",
+            "Don't watch the next one alone — follow the channel, another chilling story is coming soon.",
+            "Would you have stayed until morning? Comment below and follow the channel for more horror and suspense.",
+            "If you caught the chilling detail at the end, leave a comment and follow the channel for the next tale.",
+        ],
+        "misterio": [
+            "History is full of unexplained enigmas — follow the channel to uncover the next true mystery.",
+            "What is your theory about what really happened? Comment below and follow the channel for more unexplained cases.",
+            "Share this with someone who loves real-life mysteries and follow the channel for the next episode.",
+        ],
+        "autoajuda": [
+            "If this insight shifted your perspective today, follow the channel for daily lessons in mental strength and wisdom.",
+            "Save this video for tough moments and follow the channel to sharpen your mind every single day.",
+            "Send this to someone who needs this reminder today and follow the channel for the next reflection.",
+        ],
+        "livre": [
+            "If this story kept you hooked until the end, follow the channel for more stories like this.",
+            "Share this with someone who will love it and follow the channel so you never miss the next story.",
+            "What did you think of that ending? Comment below and follow the channel for more captivating stories.",
+        ],
+    },
+    "es-ES": {
+        "biblico": [
+            "Si esta historia fortaleció tu fe hoy, sigue el canal para más historias bíblicas como esta cada día.",
+            "Aún quedan muchas historias poco conocidas en la Biblia — sigue el canal para no perderte la próxima.",
+            "Guarda este video para los días difíciles y sigue el canal para recibir una nueva historia de fe cada día.",
+        ],
+        "terror": [
+            "Si te gustan los relatos que quitan el sueño, sigue el canal para más historias oscuras como esta.",
+            "No escuches la próxima historia solo: sigue el canal porque un nuevo relato aterrador ya viene en camino.",
+            "¿Te atreverías a entrar ahí? Comenta abajo y sigue el canal para más terror y suspenso.",
+        ],
+        "misterio": [
+            "La historia está llena de enigmas sin explicación — sigue el canal para descubrir el próximo misterio.",
+            "¿Cuál es tu teoría? Escríbela en los comentarios y sigue el canal para más casos reales inexplicables.",
+        ],
+        "autoajuda": [
+            "Si esta reflexión abrió tu mente hoy, sigue el canal para más lecciones de fortaleza mental cada día.",
+            "Guarda este video para los momentos difíciles y sigue el canal para crecer un poco más cada día.",
+        ],
+        "livre": [
+            "Si esta historia te atrapó hasta el final, sigue el canal para más historias como esta.",
+            "Compártelo con alguien a quien le gustará y sigue el canal para no perderte la próxima historia.",
+        ],
+    },
+}
+
+NICHE_HASHTAGS_BY_LANG: dict[str, dict[str, list[str]]] = {
+    "en-US": {
+        "biblico": ["#biblestories", "#bible", "#faith", "#god", "#shorts"],
+        "terror": ["#horrorstories", "#scarystories", "#darkstories", "#creepy", "#shorts"],
+        "misterio": ["#mystery", "#unexplained", "#truestories", "#history", "#shorts"],
+        "autoajuda": ["#stoicism", "#selfimprovement", "#mindset", "#wisdom", "#shorts"],
+        "livre": ["#storytime", "#stories", "#cinematic", "#shorts"],
+    },
+    "es-ES": {
+        "biblico": ["#historiasbiblicas", "#biblia", "#fe", "#dios", "#shorts"],
+        "terror": ["#terror", "#historiasdeterror", "#miedo", "#suspenso", "#shorts"],
+        "misterio": ["#misterio", "#historiasreales", "#enigmas", "#shorts"],
+        "autoajuda": ["#estoicismo", "#autoayuda", "#mentalidad", "#shorts"],
+        "livre": ["#historias", "#relatos", "#shorts"],
+    },
+}
+
+
+def normalize_language(lang: str | None) -> str:
+    raw = (lang or "pt-BR").strip()
+    if raw in SUPPORTED_LANGUAGES:
+        return raw
+    low = raw.lower()
+    if low.startswith("en"):
+        return "en-US"
+    if low.startswith("es"):
+        return "es-ES"
+    return "pt-BR"
+
+
+def get_language_meta(lang: str | None) -> dict[str, Any]:
+    return SUPPORTED_LANGUAGES[normalize_language(lang)]
+
+
+def get_rotation_voices(lang: str | None) -> tuple[str, ...]:
+    return tuple(get_language_meta(lang)["rotation_voices"])
+
+
 NICHE_SEED_TOPICS: dict[str, list[str]] = {
     "terror": [
         "O andar secreto de um hotel abandonado onde o elevador sempre para às 3h14 da manhã",
@@ -225,6 +364,7 @@ class ChannelProfile:
     id: str
     name: str
     handle: str = ""
+    language: str = "pt-BR"
     niche_key: str = "livre"
     emoji: str = "🎬"
     niche_description: str = ""
@@ -274,6 +414,7 @@ class ChannelProfile:
             "id": self.id,
             "name": self.name,
             "handle": self.handle,
+            "language": self.language,
             "niche_key": self.niche_key,
             "emoji": self.emoji,
             "niche_description": self.niche_description,
@@ -295,14 +436,21 @@ class ChannelProfile:
     def from_dict(cls, data: dict[str, Any]) -> "ChannelProfile":
         niche_key = str(data.get("niche_key") or "livre").strip().lower()
         tpl = NICHE_TEMPLATES.get(niche_key, NICHE_TEMPLATES["livre"])
+        lang = normalize_language(data.get("language"))
+        lang_meta = get_language_meta(lang)
+
+        default_tags = (
+            NICHE_HASHTAGS_BY_LANG.get(lang, {}).get(niche_key)
+            or list(tpl["default_hashtags"])
+        )
         hashtags_raw = data.get("default_hashtags")
         if isinstance(hashtags_raw, str):
             hashtags = [h.strip() for h in re.split(r"[\s,]+", hashtags_raw) if h.strip()]
         elif isinstance(hashtags_raw, list):
             hashtags = [str(h).strip() for h in hashtags_raw if str(h).strip()]
         else:
-            hashtags = list(tpl["default_hashtags"])
-        hashtags = [h if h.startswith("#") else f"#{h}" for h in hashtags] or list(tpl["default_hashtags"])
+            hashtags = list(default_tags)
+        hashtags = [h if h.startswith("#") else f"#{h}" for h in hashtags] or list(default_tags)
 
         seed_raw = data.get("seed_topics")
         if isinstance(seed_raw, str):
@@ -312,25 +460,34 @@ class ChannelProfile:
         else:
             seeds = []
 
+        default_ctas = (
+            NICHE_CTAS_BY_LANG.get(lang, {}).get(niche_key)
+            or list(tpl.get("cta_examples") or [])
+        )
         cta_raw = data.get("cta_examples")
         if isinstance(cta_raw, str):
             ctas = [c.strip() for c in cta_raw.splitlines() if c.strip()]
-        elif isinstance(cta_raw, list):
+        elif isinstance(cta_raw, list) and cta_raw:
             ctas = [str(c).strip() for c in cta_raw if str(c).strip()]
         else:
-            ctas = list(tpl.get("cta_examples") or [])
+            ctas = list(default_ctas)
+
+        raw_voice = str(data.get("default_voice") or "").strip()
+        if not raw_voice:
+            raw_voice = str(lang_meta["default_voice"])
 
         return cls(
             id=str(data.get("id") or DEFAULT_PROFILE_ID).strip(),
             name=str(data.get("name") or tpl["label"]).strip(),
             handle=str(data.get("handle") or "").strip(),
+            language=lang,
             niche_key=niche_key,
             emoji=str(data.get("emoji") or tpl["emoji"]).strip() or "🎬",
             niche_description=str(data.get("niche_description") or tpl["niche_description"]).strip(),
             tone_instructions=str(data.get("tone_instructions") or tpl["tone_instructions"]).strip(),
             default_style=str(data.get("default_style") or tpl["default_style"]).strip().lower(),
             music_mood=str(data.get("music_mood") or tpl["music_mood"]).strip().lower(),
-            default_voice=str(data.get("default_voice") or tpl["default_voice"]).strip(),
+            default_voice=raw_voice,
             tts_rate=str(data.get("tts_rate") or tpl["tts_rate"]).strip(),
             tts_pitch=str(data.get("tts_pitch") or tpl["tts_pitch"]).strip(),
             caption_highlight_color=str(
@@ -346,11 +503,12 @@ class ChannelProfile:
         )
 
     def apply_to_config(self, config: Any) -> Any:
-        """Aplica as configurações deste perfil (paths, nicho, estilo, trilha, voz, marca) em um AppConfig."""
+        """Aplica as configurações deste perfil (paths, idioma, nicho, estilo, trilha, voz, marca) em um AppConfig."""
         self.ensure_dirs()
         config.output_dir = self.output_dir
         config.channel_name = self.name
         config.channel_handle = self.handle
+        config.language = self.language
         config.visual_style = self.default_style
         config.tts_voice = self.default_voice
         config.tts_rate = self.tts_rate
@@ -457,10 +615,20 @@ def create_profile(payload: dict[str, Any]) -> ChannelProfile:
             pid = f"{base_id}_{suffix}"
             suffix += 1
 
+        lang = normalize_language(payload.get("language"))
         merged = dict(NICHE_TEMPLATES[niche_key])
+        if lang != "pt-BR":
+            merged["default_voice"] = get_language_meta(lang)["default_voice"]
+            merged["default_hashtags"] = list(
+                NICHE_HASHTAGS_BY_LANG.get(lang, {}).get(niche_key, merged["default_hashtags"])
+            )
+            merged["cta_examples"] = list(
+                NICHE_CTAS_BY_LANG.get(lang, {}).get(niche_key, merged.get("cta_examples") or [])
+            )
         merged.update({k: v for k, v in payload.items() if v is not None and v != ""})
         merged["id"] = pid
         merged["name"] = name
+        merged["language"] = lang
         merged["niche_key"] = niche_key
         merged["legacy_root_paths"] = False
         if "show_top_badge" in payload:
@@ -480,9 +648,11 @@ def update_profile(profile_id: str, payload: dict[str, Any]) -> ChannelProfile:
         for idx, existing in enumerate(profiles):
             if existing.id == pid:
                 merged = existing.to_dict()
+                old_lang = existing.language
                 for key in (
                     "name",
                     "handle",
+                    "language",
                     "niche_key",
                     "emoji",
                     "niche_description",
@@ -500,6 +670,15 @@ def update_profile(profile_id: str, payload: dict[str, Any]) -> ChannelProfile:
                 ):
                     if key in payload and payload[key] is not None:
                         merged[key] = payload[key]
+                new_lang = normalize_language(merged.get("language"))
+                new_niche = str(merged.get("niche_key") or existing.niche_key).strip().lower()
+                if new_lang != old_lang and "cta_examples" not in payload:
+                    merged["cta_examples"] = list(
+                        NICHE_CTAS_BY_LANG.get(new_lang, {}).get(
+                            new_niche,
+                            NICHE_TEMPLATES.get(new_niche, NICHE_TEMPLATES["livre"]).get("cta_examples") or [],
+                        )
+                    )
                 merged["id"] = existing.id
                 merged["legacy_root_paths"] = existing.legacy_root_paths
                 updated = ChannelProfile.from_dict(merged)

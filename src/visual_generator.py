@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 from src.config import AppConfig
 from src.models import Scene, SceneAsset, VisualShot
+from src.styles import VISUAL_STYLES
 from src.visual_shots import expand_scenes_to_shots
 
 
@@ -124,9 +125,207 @@ FOOOCUS_STYLE_NEGATIVE: dict[str, str] = {
 }
 
 FOOOCUS_NEGATIVE_PROMPT = (
-    "text, watermark, letters, signature, logo, "
+    "text, watermark, letters, signature, logo, split screen, collage, diptych, multiple panels, "
     "deformed face, ugly eyes, extra fingers, mutated hands, blurry, low quality, cropped head"
 )
+
+# Pesos calibrados por estilo para manter identidade (rosto + roupa/estilo) sem destruir a estética
+FOOOCUS_CHARACTER_WEIGHTS: dict[str, dict[str, float]] = {
+    "realista": {
+        "faceswap_stop": 0.94,
+        "faceswap_weight": 0.84,
+        "char_ip_stop": 0.52,
+        "char_ip_weight": 0.52,
+        "scene_ip_stop": 0.58,
+        "scene_ip_weight": 0.60,
+    },
+    "noir": {
+        "faceswap_stop": 0.94,
+        "faceswap_weight": 0.82,
+        "char_ip_stop": 0.52,
+        "char_ip_weight": 0.52,
+        "scene_ip_stop": 0.58,
+        "scene_ip_weight": 0.60,
+    },
+    "terror_gotico": {
+        "faceswap_stop": 0.92,
+        "faceswap_weight": 0.78,
+        "char_ip_stop": 0.54,
+        "char_ip_weight": 0.54,
+        "scene_ip_stop": 0.58,
+        "scene_ip_weight": 0.60,
+    },
+    "3d": {
+        "faceswap_stop": 0.86,
+        "faceswap_weight": 0.68,
+        "char_ip_stop": 0.56,
+        "char_ip_weight": 0.58,
+        "scene_ip_stop": 0.60,
+        "scene_ip_weight": 0.62,
+    },
+    "3d_sombrio": {
+        "faceswap_stop": 0.86,
+        "faceswap_weight": 0.68,
+        "char_ip_stop": 0.56,
+        "char_ip_weight": 0.58,
+        "scene_ip_stop": 0.60,
+        "scene_ip_weight": 0.62,
+    },
+    "ilustracao": {
+        "faceswap_stop": 0.88,
+        "faceswap_weight": 0.70,
+        "char_ip_stop": 0.56,
+        "char_ip_weight": 0.56,
+        "scene_ip_stop": 0.60,
+        "scene_ip_weight": 0.60,
+    },
+    "pintura": {
+        "faceswap_stop": 0.86,
+        "faceswap_weight": 0.68,
+        "char_ip_stop": 0.56,
+        "char_ip_weight": 0.56,
+        "scene_ip_stop": 0.60,
+        "scene_ip_weight": 0.60,
+    },
+}
+
+CHARACTER_REF_FILENAME = "character_ref.jpg"
+
+
+def _compute_story_seed(character_anchor: str, scenes: list[Scene]) -> int:
+    """Seed base determinística por história para manter coerência de paleta/estilo entre shots."""
+    basis = (character_anchor or "").strip() or (scenes[0].image_prompt if scenes else "story")
+    return (int(hashlib.md5(basis.encode("utf-8")).hexdigest()[:8], 16) % 1_900_000_000) + 10_000
+
+
+def _load_reference_jpeg_bytes(path: Path, max_side: int = 768) -> bytes:
+    """Carrega imagem de referência redimensionada em JPEG RGB leve para envio às APIs."""
+    with Image.open(path) as img:
+        rgb = img.convert("RGB")
+        w, h = rgb.size
+        longest = max(w, h)
+        if longest > max_side:
+            scale = max_side / float(longest)
+            rgb = rgb.resize((max(64, int(w * scale)), max(64, int(h * scale))), Image.Resampling.LANCZOS)
+        buf = BytesIO()
+        rgb.save(buf, format="JPEG", quality=90)
+        return buf.getvalue()
+
+
+def _encode_reference_data_uri(path: Path, max_side: int = 768) -> str:
+    b64 = base64.b64encode(_load_reference_jpeg_bytes(path, max_side=max_side)).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}"
+
+
+def _strip_duplicate_style_suffix(prompt: str, style_key: str) -> str:
+    """Remove o prompt_suffix longo de styles.py no Fooocus (que já usa FOOOCUS_STYLE_PREFIX + presets)."""
+    cleaned = " ".join((prompt or "").split()).strip()
+    preset = VISUAL_STYLES.get(style_key)
+    if not preset:
+        return cleaned
+    suffix = " ".join(preset.prompt_suffix.split()).strip()
+    if suffix and suffix.lower() in cleaned.lower():
+        idx = cleaned.lower().find(suffix.lower())
+        before = cleaned[:idx].rstrip(" ,.")
+        after = cleaned[idx + len(suffix) :].lstrip(" ,.")
+        cleaned = ", ".join(p for p in (before, after) if p)
+    return cleaned.strip(" ,.")
+
+
+def _build_character_ref_prompt(character_anchor: str, style_key: str, include_style_suffix: bool = False) -> str:
+    anchor = " ".join((character_anchor or "").split()).strip().rstrip(".")
+    base = (
+        f"Front-facing chest-up character reference portrait of {anchor}, "
+        "facing straight toward camera with clear unobstructed face, sharp eyes, calm neutral expression, "
+        "upper body clothing and hair clearly visible, soft even cinematic lighting, simple softly blurred background, "
+        "vertical 9:16 composition, no text, no watermark"
+    )
+    if include_style_suffix:
+        preset = VISUAL_STYLES.get(style_key)
+        if preset:
+            return f"{base}, {preset.prompt_suffix}"
+    return base
+
+
+def _build_fooocus_image_prompts(
+    *,
+    style_key: str,
+    config: AppConfig,
+    has_protagonist: bool,
+    character_ref_path: Path | None,
+    prev_shot_path: Path | None,
+    allow_faceswap: bool = True,
+) -> tuple[list[dict[str, Any]], str]:
+    """Monta a lista image_prompts (FaceSwap + ImagePrompt) para o Fooocus-API v2."""
+    if not getattr(config, "character_consistency", True):
+        return [], ""
+    mode = (getattr(config, "fooocus_character_mode", "faceswap_ip") or "faceswap_ip").strip().lower()
+    if mode == "off":
+        return [], ""
+
+    weights = FOOOCUS_CHARACTER_WEIGHTS.get(style_key, FOOOCUS_CHARACTER_WEIGHTS["3d"])
+    prompts: list[dict[str, Any]] = []
+    tags: list[str] = []
+
+    has_char_ref = bool(has_protagonist and character_ref_path and is_valid_image_file(character_ref_path))
+    has_prev_shot = bool(prev_shot_path and is_valid_image_file(prev_shot_path))
+
+    if has_char_ref and character_ref_path is not None:
+        if mode == "faceswap_ip" and allow_faceswap:
+            prompts.append(
+                {
+                    "cn_img": _encode_reference_data_uri(character_ref_path, max_side=768),
+                    "cn_stop": weights["faceswap_stop"],
+                    "cn_weight": weights["faceswap_weight"],
+                    "cn_type": "FaceSwap",
+                }
+            )
+            tags.append("FaceSwap")
+
+        # Para o Shot 2+ da mesma cena, usa o Shot 1 como ImagePrompt (trava cenário, luz e roupa do mesmo instante).
+        # Para o Shot 1, usa o retrato-referência (trava roupa, cabelo e paleta).
+        if has_prev_shot and prev_shot_path is not None:
+            ip_stop = weights["scene_ip_stop"]
+            ip_weight = weights["scene_ip_weight"]
+            if not (mode == "faceswap_ip" and allow_faceswap):
+                ip_stop = min(0.72, ip_stop + 0.08)
+                ip_weight = min(0.76, ip_weight + 0.08)
+            prompts.append(
+                {
+                    "cn_img": _encode_reference_data_uri(prev_shot_path, max_side=768),
+                    "cn_stop": ip_stop,
+                    "cn_weight": ip_weight,
+                    "cn_type": "ImagePrompt",
+                }
+            )
+            tags.append("SceneIP")
+        else:
+            ip_stop = weights["char_ip_stop"]
+            ip_weight = weights["char_ip_weight"]
+            if not (mode == "faceswap_ip" and allow_faceswap):
+                ip_stop = min(0.68, ip_stop + 0.10)
+                ip_weight = min(0.72, ip_weight + 0.12)
+            prompts.append(
+                {
+                    "cn_img": _encode_reference_data_uri(character_ref_path, max_side=768),
+                    "cn_stop": ip_stop,
+                    "cn_weight": ip_weight,
+                    "cn_type": "ImagePrompt",
+                }
+            )
+            tags.append("CharIP")
+    elif not has_protagonist and has_prev_shot and prev_shot_path is not None:
+        prompts.append(
+            {
+                "cn_img": _encode_reference_data_uri(prev_shot_path, max_side=768),
+                "cn_stop": weights["scene_ip_stop"],
+                "cn_weight": weights["scene_ip_weight"],
+                "cn_type": "ImagePrompt",
+            }
+        )
+        tags.append("SceneIP")
+
+    return prompts, "+".join(tags)
 
 
 def test_fooocus_connection(base_url: str) -> dict[str, Any]:
@@ -169,16 +368,70 @@ def test_fooocus_connection(base_url: str) -> dict[str, Any]:
     }
 
 
+def _post_fooocus_request(
+    *,
+    base_url: str,
+    endpoint_path: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+    on_status: StatusCallback | None = None,
+    retry_5xx_once: bool = True,
+) -> bytes:
+    """Executa chamada POST no Fooocus-API e devolve os bytes brutos da imagem."""
+    endpoint = f"{base_url}{endpoint_path}"
+    max_tries = 2 if retry_5xx_once else 1
+    for attempt in range(1, max_tries + 1):
+        resp = requests.post(endpoint, headers=headers, json=payload, timeout=240)
+        if resp.status_code == 530:
+            raise ProviderExhaustedError("Túnel Fooocus Colab offline/desconectado (HTTP 530).")
+        if resp.status_code in (502, 503, 504):
+            if attempt < max_tries:
+                if on_status:
+                    on_status(f"⚠ Fooocus retornou HTTP {resp.status_code}; aguardando 15s e tentando novamente...")
+                time.sleep(15.0)
+                continue
+            raise ProviderExhaustedError(f"Túnel Fooocus Colab offline/desconectado (HTTP {resp.status_code}).")
+        resp.raise_for_status()
+        items = resp.json()
+        if not isinstance(items, list) or not items:
+            raise RuntimeError(f"Fooocus retornou resposta inesperada: {resp.text[:160]}")
+
+        first = items[0]
+        b64_data = first.get("base64")
+        if b64_data:
+            if "," in b64_data and b64_data.startswith("data:"):
+                b64_data = b64_data.split(",", 1)[1]
+            return base64.b64decode(b64_data)
+        if first.get("url"):
+            img_url = str(first["url"])
+            if img_url.startswith("/"):
+                img_url = f"{base_url}{img_url}"
+            dl = requests.get(img_url, headers={"User-Agent": USER_AGENT}, timeout=60)
+            dl.raise_for_status()
+            return dl.content
+        raise RuntimeError(f"Fooocus não retornou base64 nem url: {first}")
+    raise RuntimeError("Fooocus não retornou imagem.")
+
+
 def _download_fooocus_image(
     scene: Scene,
     output_path: Path,
     config: AppConfig,
     on_status: StatusCallback | None = None,
+    *,
+    shot_index: int = 1,
+    character_ref_path: Path | None = None,
+    prev_shot_path: Path | None = None,
+    base_seed: int | None = None,
+    has_protagonist: bool = True,
+    runtime_state: dict[str, Any] | None = None,
+    is_character_ref: bool = False,
 ) -> SceneAsset:
     base_url = (config.fooocus_api_url or "").strip().rstrip("/")
     if not base_url:
         raise ProviderExhaustedError("FOOOCUS_API_URL não configurada.")
 
+    state = runtime_state if runtime_state is not None else {}
     style_key = (config.visual_style or "3d").strip().lower()
     style_selections = FOOOCUS_STYLE_MAP.get(style_key, FOOOCUS_STYLE_MAP["3d"])
     style_prefix = FOOOCUS_STYLE_PREFIX.get(style_key, "")
@@ -188,13 +441,17 @@ def _download_fooocus_image(
         if getattr(config, "niche_key", "biblico") == "biblico"
         else ""
     )
-    full_prompt = f"{style_prefix}{scene.image_prompt}".strip()
+    clean_scene_prompt = _strip_duplicate_style_suffix(scene.image_prompt, style_key)
+    full_prompt = f"{style_prefix}{clean_scene_prompt}".strip()
     full_negative = f"{style_neg}{niche_neg}{FOOOCUS_NEGATIVE_PROMPT}".strip()
     # CFG mais alto (6.5) nos modos 3D/gótico/pintura obriga o Juggernaut XL a obedecer o estilo estilizado
     cfg_scale = 6.5 if style_key in ("3d", "3d_sombrio", "terror_gotico", "pintura") else 4.0
-    seed = int(hashlib.md5(f"{scene.index}-{scene.image_prompt}".encode("utf-8")).hexdigest()[:8], 16) % 2_000_000_000
+    if base_seed is not None:
+        seed = (int(base_seed) + scene.index * 17 + shot_index) % 2_000_000_000
+    else:
+        seed = int(hashlib.md5(f"{scene.index}-{shot_index}-{clean_scene_prompt}".encode("utf-8")).hexdigest()[:8], 16) % 2_000_000_000
 
-    payload = {
+    base_payload: dict[str, Any] = {
         "prompt": full_prompt,
         "negative_prompt": full_negative,
         "style_selections": style_selections,
@@ -213,49 +470,130 @@ def _download_fooocus_image(
         "User-Agent": USER_AGENT,
     }
 
-    endpoint = f"{base_url}/v1/generation/text-to-image"
+    ip_allowed = not is_character_ref and not state.get("fooocus_ip_unsupported")
+    allow_faceswap = not state.get("fooocus_faceswap_failed")
+    image_prompts, ip_tag = (
+        _build_fooocus_image_prompts(
+            style_key=style_key,
+            config=config,
+            has_protagonist=has_protagonist,
+            character_ref_path=character_ref_path,
+            prev_shot_path=prev_shot_path,
+            allow_faceswap=allow_faceswap,
+        )
+        if ip_allowed
+        else ([], "")
+    )
+
     last_err: Exception | None = None
+    # 1) Tenta com consistência visual (FaceSwap + ImagePrompt) via endpoint v2
+    if image_prompts:
+        ip_variants: list[tuple[list[dict[str, Any]], str]] = [(image_prompts, ip_tag)]
+        has_fs = any(p.get("cn_type") == "FaceSwap" for p in image_prompts)
+        if has_fs:
+            ip_only_prompts, ip_only_tag = _build_fooocus_image_prompts(
+                style_key=style_key,
+                config=config,
+                has_protagonist=has_protagonist,
+                character_ref_path=character_ref_path,
+                prev_shot_path=prev_shot_path,
+                allow_faceswap=False,
+            )
+            if ip_only_prompts:
+                ip_variants.append((ip_only_prompts, ip_only_tag))
+
+        ip_endpoint = str(state.get("fooocus_ip_endpoint") or "/v2/generation/text-to-image-with-ip")
+        for variant_prompts, variant_tag in ip_variants:
+            used_fs = any(p.get("cn_type") == "FaceSwap" for p in variant_prompts)
+            payload_ip = dict(base_payload)
+            payload_ip["image_prompts"] = variant_prompts
+            try:
+                if on_status:
+                    on_status(
+                        f"Cena {scene.index} ({output_path.stem}): gerando imagem 9:16 no Fooocus Colab "
+                        f"({config.fooocus_performance}, {variant_tag})..."
+                    )
+                try:
+                    raw_bytes = _post_fooocus_request(
+                        base_url=base_url,
+                        endpoint_path=ip_endpoint,
+                        payload=payload_ip,
+                        headers=headers,
+                        on_status=on_status,
+                        retry_5xx_once=True,
+                    )
+                except requests.exceptions.HTTPError as http_exc:
+                    code = http_exc.response.status_code if http_exc.response is not None else 0
+                    if code == 404 and ip_endpoint == "/v2/generation/text-to-image-with-ip":
+                        alt_ep = "/v2/generation/image-prompt"
+                        raw_bytes = _post_fooocus_request(
+                            base_url=base_url,
+                            endpoint_path=alt_ep,
+                            payload=payload_ip,
+                            headers=headers,
+                            on_status=on_status,
+                            retry_5xx_once=False,
+                        )
+                        state["fooocus_ip_endpoint"] = alt_ep
+                    else:
+                        raise
+
+                _save_jpeg_bytes(raw_bytes, output_path)
+                return SceneAsset(
+                    scene_index=scene.index,
+                    media_path=output_path,
+                    media_type="image",
+                    provider=f"fooocus ({config.fooocus_performance}, {variant_tag})",
+                )
+            except ProviderExhaustedError:
+                raise
+            except requests.exceptions.ConnectionError as exc:
+                raise ProviderExhaustedError(f"Não foi possível conectar ao Fooocus Colab: {exc}") from exc
+            except requests.exceptions.HTTPError as http_exc:
+                code = http_exc.response.status_code if http_exc.response is not None else 0
+                last_err = http_exc
+                if used_fs and code in (400, 422, 500):
+                    state["fooocus_faceswap_failed"] = True
+                    if on_status:
+                        on_status(
+                            f"⚠ Fooocus FaceSwap retornou HTTP {code} (rosto estilizado/não detectado); "
+                            "mantendo consistência via ImagePrompt..."
+                        )
+                    continue
+                if code in (404, 405, 422, 500):
+                    state["fooocus_ip_unsupported"] = True
+                    if on_status:
+                        on_status(
+                            f"⚠ Fooocus ImagePrompt indisponível (HTTP {code}); seguindo com texto-para-imagem padrão..."
+                        )
+                    break
+            except Exception as exc:
+                last_err = exc
+                if used_fs:
+                    state["fooocus_faceswap_failed"] = True
+                    continue
+                break
+
+    # 2) Caminho padrão / fallback: /v1/generation/text-to-image
     for attempt in range(1, 3):
         try:
             if on_status:
-                on_status(
-                    f"Cena {scene.index} ({output_path.stem}): gerando imagem 9:16 no Fooocus Colab ({config.fooocus_performance})..."
-                )
-            resp = requests.post(endpoint, headers=headers, json=payload, timeout=240)
-            if resp.status_code == 530:
-                raise ProviderExhaustedError(
-                    "Túnel Fooocus Colab offline/desconectado (HTTP 530)."
-                )
-            if resp.status_code in (502, 503, 504):
-                if attempt < 2:
-                    if on_status:
-                        on_status(f"⚠ Fooocus retornou HTTP {resp.status_code}; aguardando 15s e tentando novamente...")
-                    time.sleep(15.0)
-                    continue
-                raise ProviderExhaustedError(
-                    f"Túnel Fooocus Colab offline/desconectado (HTTP {resp.status_code})."
-                )
-            resp.raise_for_status()
-            items = resp.json()
-            if not isinstance(items, list) or not items:
-                raise RuntimeError(f"Fooocus retornou resposta inesperada: {resp.text[:160]}")
-
-            first = items[0]
-            b64_data = first.get("base64")
-            if b64_data:
-                if "," in b64_data and b64_data.startswith("data:"):
-                    b64_data = b64_data.split(",", 1)[1]
-                raw_bytes = base64.b64decode(b64_data)
-            elif first.get("url"):
-                img_url = str(first["url"])
-                if img_url.startswith("/"):
-                    img_url = f"{base_url}{img_url}"
-                dl = requests.get(img_url, headers={"User-Agent": USER_AGENT}, timeout=60)
-                dl.raise_for_status()
-                raw_bytes = dl.content
-            else:
-                raise RuntimeError(f"Fooocus não retornou base64 nem url: {first}")
-
+                if is_character_ref:
+                    on_status(
+                        f"Criando retrato-referência do protagonista no Fooocus Colab ({config.fooocus_performance})..."
+                    )
+                else:
+                    on_status(
+                        f"Cena {scene.index} ({output_path.stem}): gerando imagem 9:16 no Fooocus Colab ({config.fooocus_performance})..."
+                    )
+            raw_bytes = _post_fooocus_request(
+                base_url=base_url,
+                endpoint_path="/v1/generation/text-to-image",
+                payload=base_payload,
+                headers=headers,
+                on_status=on_status,
+                retry_5xx_once=True,
+            )
             _save_jpeg_bytes(raw_bytes, output_path)
             return SceneAsset(
                 scene_index=scene.index,
@@ -283,6 +621,11 @@ def _download_google_ai_image(
     output_path: Path,
     config: AppConfig,
     on_status: StatusCallback | None = None,
+    *,
+    character_ref_path: Path | None = None,
+    prev_shot_path: Path | None = None,
+    has_protagonist: bool = True,
+    is_character_ref: bool = False,
 ) -> SceneAsset:
     if not config.gemini_api_key:
         raise ProviderExhaustedError("GEMINI_API_KEY não configurada.")
@@ -296,13 +639,22 @@ def _download_google_ai_image(
         if fallback_model not in model_candidates:
             model_candidates.append(fallback_model)
 
+    use_refs = bool(not is_character_ref and getattr(config, "character_consistency", True))
+    has_char_ref = bool(use_refs and has_protagonist and character_ref_path and is_valid_image_file(character_ref_path))
+    has_prev_shot = bool(use_refs and prev_shot_path and is_valid_image_file(prev_shot_path))
+
     last_err: Exception | None = None
     for model_name in model_candidates:
         try:
-            if on_status:
-                on_status(f"Cena {scene.index}: gerando imagem por IA (Google {model_name})...")
-
+            ref_tag = ""
             if "imagen" in model_name.lower():
+                if on_status:
+                    msg = (
+                        f"Criando retrato-referência do protagonista (Google {model_name})..."
+                        if is_character_ref
+                        else f"Cena {scene.index}: gerando imagem por IA (Google {model_name})..."
+                    )
+                    on_status(msg)
                 resp = client.models.generate_images(
                     model=model_name,
                     prompt=scene.image_prompt,
@@ -317,36 +669,107 @@ def _download_google_ai_image(
                     raise RuntimeError(f"Google {model_name} não retornou bytes de imagem.")
                 _save_jpeg_bytes(generated[0].image.image_bytes, output_path)
             else:
-                resp = client.models.generate_content(
-                    model=model_name,
-                    contents=(
+                contents_payload: Any
+                if has_char_ref or has_prev_shot:
+                    parts: list[Any] = []
+                    instructions: list[str] = []
+                    if has_char_ref and character_ref_path is not None:
+                        parts.append(
+                            types.Part.from_bytes(
+                                data=_load_reference_jpeg_bytes(character_ref_path, max_side=1024),
+                                mime_type="image/jpeg",
+                            )
+                        )
+                        instructions.append(
+                            "Image 1 is the protagonist character reference: keep the EXACT SAME person "
+                            "(identical face, age, hair, beard, skin tone, clothing colors, and art style)."
+                        )
+                        ref_tag = "CharRef"
+                    if has_prev_shot and prev_shot_path is not None:
+                        img_num = len(parts) + 1
+                        parts.append(
+                            types.Part.from_bytes(
+                                data=_load_reference_jpeg_bytes(prev_shot_path, max_side=1024),
+                                mime_type="image/jpeg",
+                            )
+                        )
+                        instructions.append(
+                            f"Image {img_num} is the previous shot of the exact same moment: keep the same location, "
+                            "color palette, clothing, and lighting while shifting to the new camera framing below."
+                        )
+                        ref_tag = f"{ref_tag}+SceneRef" if ref_tag else "SceneRef"
+                    parts.append(
+                        " ".join(instructions)
+                        + " Generate a single vertical 9:16 cinematic image with zero text, letters, or watermarks. "
+                        f"New shot description: {scene.image_prompt}"
+                    )
+                    contents_payload = parts
+                else:
+                    contents_payload = (
                         "Generate a single vertical 9:16 cinematic image with zero text or letters. "
                         f"Scene description: {scene.image_prompt}"
-                    ),
-                    config=types.GenerateContentConfig(
-                        response_modalities=["IMAGE"],
-                        image_config=types.ImageConfig(aspect_ratio="9:16"),
-                    ),
+                    )
+
+                text_only_payload = (
+                    "Generate a single vertical 9:16 cinematic image with zero text or letters. "
+                    f"Scene description: {scene.image_prompt}"
                 )
+                attempt_payloads: list[tuple[Any, str]] = (
+                    [(contents_payload, ref_tag), (text_only_payload, "")]
+                    if (has_char_ref or has_prev_shot)
+                    else [(text_only_payload, "")]
+                )
+
                 img_bytes: bytes | None = None
-                for cand in (resp.candidates or []):
-                    content = getattr(cand, "content", None)
-                    for part in (getattr(content, "parts", None) or []):
-                        inline = getattr(part, "inline_data", None)
-                        if inline and getattr(inline, "data", None):
-                            img_bytes = inline.data
+                used_tag = ""
+                inner_err: Exception | None = None
+                for req_payload, req_tag in attempt_payloads:
+                    try:
+                        if on_status:
+                            if is_character_ref:
+                                on_status(f"Criando retrato-referência do protagonista (Google {model_name})...")
+                            else:
+                                suffix = f", {req_tag}" if req_tag else ""
+                                on_status(f"Cena {scene.index}: gerando imagem por IA (Google {model_name}{suffix})...")
+
+                        resp = client.models.generate_content(
+                            model=model_name,
+                            contents=req_payload,
+                            config=types.GenerateContentConfig(
+                                response_modalities=["IMAGE"],
+                                image_config=types.ImageConfig(aspect_ratio="9:16"),
+                            ),
+                        )
+                        for cand in (resp.candidates or []):
+                            content = getattr(cand, "content", None)
+                            for part in (getattr(content, "parts", None) or []):
+                                inline = getattr(part, "inline_data", None)
+                                if inline and getattr(inline, "data", None):
+                                    img_bytes = inline.data
+                                    break
+                            if img_bytes:
+                                break
+                        if img_bytes:
+                            used_tag = req_tag
                             break
-                    if img_bytes:
-                        break
+                        inner_err = RuntimeError(f"Google {model_name} não retornou imagem na resposta.")
+                    except Exception as req_exc:
+                        inner_err = req_exc
+                        msg_up = str(req_exc).upper()
+                        if _is_quota_or_auth_error(str(req_exc)) or "NOT_FOUND" in msg_up or "UNSUPPORTED" in msg_up:
+                            raise
+                        continue
                 if not img_bytes:
-                    raise RuntimeError(f"Google {model_name} não retornou imagem na resposta.")
+                    raise inner_err or RuntimeError(f"Google {model_name} não retornou imagem na resposta.")
+                ref_tag = used_tag
                 _save_jpeg_bytes(img_bytes, output_path)
 
+            provider_str = f"google ({model_name}, {ref_tag})" if ref_tag else f"google ({model_name})"
             return SceneAsset(
                 scene_index=scene.index,
                 media_path=output_path,
                 media_type="image",
-                provider=f"google ({model_name})",
+                provider=provider_str,
             )
         except Exception as exc:
             err_msg = str(exc)
@@ -388,6 +811,9 @@ def _download_cloudflare_image(
     output_path: Path,
     config: AppConfig,
     on_status: StatusCallback | None = None,
+    *,
+    shot_index: int = 1,
+    base_seed: int | None = None,
 ) -> SceneAsset:
     if not config.cloudflare_api_token:
         raise ProviderExhaustedError("CLOUDFLARE_API_TOKEN não configurado.")
@@ -404,6 +830,8 @@ def _download_cloudflare_image(
     if "@cf/black-forest-labs/flux-1-schnell" not in model_queue:
         model_queue.append("@cf/black-forest-labs/flux-1-schnell")
 
+    seed = ((int(base_seed) + scene.index * 17 + shot_index) % 999_999) if base_seed is not None else None
+
     last_err: Exception | None = None
     for model_name in model_queue:
         short_name = model_name.split("/")[-1]
@@ -417,9 +845,14 @@ def _download_cloudflare_image(
                 {"prompt": scene.image_prompt},
             ]
         else:
-            payloads = [
-                {"prompt": scene.image_prompt, "steps": 5},
-            ]
+            payloads = (
+                [
+                    {"prompt": scene.image_prompt, "steps": 6, "seed": seed},
+                    {"prompt": scene.image_prompt, "steps": 5},
+                ]
+                if seed is not None
+                else [{"prompt": scene.image_prompt, "steps": 5}]
+            )
 
         for idx, payload in enumerate(payloads):
             try:
@@ -540,6 +973,9 @@ def _download_pollinations_image(
     config: AppConfig,
     on_status: StatusCallback | None = None,
     max_attempts: int = 6,
+    *,
+    shot_index: int = 1,
+    base_seed: int | None = None,
 ) -> SceneAsset:
     """
     Gera imagem vertical 9:16 via Pollinations:
@@ -547,7 +983,10 @@ def _download_pollinations_image(
       com modelos modernos (zimage, flux-2-pro, seedream-5.5), 60 RPM e sem marca d'água!
     - Sem chave: usa endpoint anônimo image.pollinations.ai respeitando janela gratuita.
     """
-    seed = int(hashlib.md5(f"{scene.index}-{scene.image_prompt}".encode("utf-8")).hexdigest()[:8], 16) % 999_999
+    if base_seed is not None:
+        seed = (int(base_seed) + scene.index * 17 + shot_index) % 999_999
+    else:
+        seed = int(hashlib.md5(f"{scene.index}-{shot_index}-{scene.image_prompt}".encode("utf-8")).hexdigest()[:8], 16) % 999_999
     has_key = bool(config.pollinations_api_key)
     max_prompt_len = 900 if has_key else 380
     clean_prompt = " ".join(scene.image_prompt.split())[:max_prompt_len]
@@ -806,7 +1245,94 @@ def _shot_as_scene(shot: VisualShot) -> Scene:
         narration=shot.narration,
         image_prompt=shot.image_prompt,
         stock_query=shot.stock_query,
+        has_protagonist=shot.has_protagonist,
     )
+
+
+def _ensure_character_reference(
+    *,
+    provider: str,
+    visuals_dir: Path,
+    character_anchor: str,
+    config: AppConfig,
+    story_seed: int,
+    force: bool,
+    runtime_state: dict[str, Any],
+    on_status: StatusCallback | None = None,
+) -> Path | None:
+    """Garante (ou reaproveita) visuals/character_ref.jpg para travar rosto e roupa entre todas as cenas."""
+    if not getattr(config, "character_consistency", True):
+        return None
+    if provider == "fooocus" and (getattr(config, "fooocus_character_mode", "faceswap_ip") or "").strip().lower() == "off":
+        return None
+    clean_anchor = " ".join((character_anchor or "").split()).strip()
+    if len(clean_anchor) < 10:
+        return None
+
+    ref_path = visuals_dir / CHARACTER_REF_FILENAME
+    if not force and is_valid_image_file(ref_path):
+        if not runtime_state.get("char_ref_logged"):
+            runtime_state["char_ref_logged"] = True
+            if on_status:
+                on_status(f"Retrato-referência do protagonista carregado ({CHARACTER_REF_FILENAME}).")
+        return ref_path
+
+    if runtime_state.get("char_ref_attempted"):
+        return ref_path if is_valid_image_file(ref_path) else None
+
+    runtime_state["char_ref_attempted"] = True
+    style_key = (config.visual_style or "3d").strip().lower()
+    ref_scene = Scene(
+        index=0,
+        narration="",
+        image_prompt=_build_character_ref_prompt(
+            clean_anchor,
+            style_key,
+            include_style_suffix=(provider != "fooocus"),
+        ),
+        stock_query="",
+        has_protagonist=True,
+    )
+    try:
+        if provider == "fooocus":
+            _download_fooocus_image(
+                ref_scene,
+                ref_path,
+                config,
+                on_status=on_status,
+                shot_index=0,
+                base_seed=story_seed,
+                has_protagonist=True,
+                runtime_state=runtime_state,
+                is_character_ref=True,
+            )
+        elif provider == "google":
+            _download_google_ai_image(
+                ref_scene,
+                ref_path,
+                config,
+                on_status=on_status,
+                has_protagonist=True,
+                is_character_ref=True,
+            )
+        else:
+            return None
+
+        if is_valid_image_file(ref_path):
+            runtime_state["char_ref_logged"] = True
+            if on_status:
+                on_status(
+                    f"Retrato-referência do protagonista pronto ({CHARACTER_REF_FILENAME}) — "
+                    "identidade travada para as próximas cenas."
+                )
+            return ref_path
+    except ProviderExhaustedError:
+        runtime_state["char_ref_attempted"] = False
+        raise
+    except Exception as exc:
+        if on_status:
+            on_status(f"⚠ Não foi possível gerar retrato-referência ({exc}); seguindo com consistência padrão.")
+    return None
 
 
 def generate_visuals(
@@ -825,6 +1351,9 @@ def generate_visuals(
 
     - Arquivo válido já existente é reaproveitado (retomada/Fooocus), salvo force=True.
     - only_existing=True nunca chama IA: levanta MissingVisualsError se faltar imagem.
+    - Com CHARACTER_CONSISTENCY=true, cria visuals/character_ref.jpg (retrato-âncora) e usa
+      FaceSwap + ImagePrompt no Fooocus e condicionamento multimodal no Gemini para manter o
+      mesmo rosto, roupa e iluminação de cena em cena.
     """
     visuals_dir = work_dir / "visuals"
     visuals_dir.mkdir(parents=True, exist_ok=True)
@@ -844,9 +1373,18 @@ def generate_visuals(
     exhausted_providers: set[str] = set()
     used_pexels_ids: set[int] = set()
     assets: list[SceneAsset] = []
+    story_seed = _compute_story_seed(character_anchor, scenes)
+    runtime_state: dict[str, Any] = {}
+    scene_first_shot_paths: dict[int, Path] = {}
+    fallback_protagonist_ref: Path | None = None
+    char_ref_path_existing = visuals_dir / CHARACTER_REF_FILENAME
+    char_ref_path: Path | None = (
+        char_ref_path_existing if (not force and is_valid_image_file(char_ref_path_existing)) else None
+    )
 
     if on_status and not offline_fallback:
-        on_status(f"Cascata visual ativa: {' -> '.join(cascade)} ({len(shots)} shots)")
+        cons_note = ", consistência de personagem ON" if getattr(config, "character_consistency", True) else ""
+        on_status(f"Cascata visual ativa: {' -> '.join(cascade)} ({len(shots)} shots{cons_note})")
 
     for shot in shots:
         scene = _shot_as_scene(shot)
@@ -857,6 +1395,10 @@ def generate_visuals(
                 on_status(
                     f"Cena {shot.scene_index} shot {shot.shot_index}: imagem existente reaproveitada ({img_path.name})."
                 )
+            if shot.shot_index == 1:
+                scene_first_shot_paths[shot.scene_index] = img_path
+            if shot.has_protagonist and fallback_protagonist_ref is None:
+                fallback_protagonist_ref = img_path
             assets.append(
                 SceneAsset(
                     scene_index=shot.scene_index,
@@ -877,6 +1419,9 @@ def generate_visuals(
             and shot.shot_index == 1
             and is_valid_image_file(legacy)
         ):
+            scene_first_shot_paths[shot.scene_index] = legacy
+            if shot.has_protagonist and fallback_protagonist_ref is None:
+                fallback_protagonist_ref = legacy
             assets.append(
                 SceneAsset(
                     scene_index=shot.scene_index,
@@ -902,6 +1447,7 @@ def generate_visuals(
         else:
             attempts = list(cascade)
 
+        prev_shot_path = scene_first_shot_paths.get(shot.scene_index) if shot.shot_index > 1 else None
         asset: SceneAsset | None = None
         errors: list[str] = []
 
@@ -909,14 +1455,54 @@ def generate_visuals(
             if provider in exhausted_providers:
                 continue
             try:
+                if provider in ("fooocus", "google") and shot.has_protagonist and char_ref_path is None:
+                    char_ref_path = _ensure_character_reference(
+                        provider=provider,
+                        visuals_dir=visuals_dir,
+                        character_anchor=character_anchor,
+                        config=config,
+                        story_seed=story_seed,
+                        force=force,
+                        runtime_state=runtime_state,
+                        on_status=on_status,
+                    )
+
+                active_char_ref = char_ref_path or fallback_protagonist_ref
+
                 if provider == "fooocus":
-                    asset = _download_fooocus_image(scene, img_path, config, on_status=on_status)
+                    asset = _download_fooocus_image(
+                        scene,
+                        img_path,
+                        config,
+                        on_status=on_status,
+                        shot_index=shot.shot_index,
+                        character_ref_path=active_char_ref,
+                        prev_shot_path=prev_shot_path,
+                        base_seed=story_seed,
+                        has_protagonist=shot.has_protagonist,
+                        runtime_state=runtime_state,
+                    )
                     break
                 if provider == "google":
-                    asset = _download_google_ai_image(scene, img_path, config, on_status=on_status)
+                    asset = _download_google_ai_image(
+                        scene,
+                        img_path,
+                        config,
+                        on_status=on_status,
+                        character_ref_path=active_char_ref,
+                        prev_shot_path=prev_shot_path,
+                        has_protagonist=shot.has_protagonist,
+                    )
                     break
                 if provider == "cloudflare":
-                    asset = _download_cloudflare_image(scene, img_path, config, on_status=on_status)
+                    asset = _download_cloudflare_image(
+                        scene,
+                        img_path,
+                        config,
+                        on_status=on_status,
+                        shot_index=shot.shot_index,
+                        base_seed=story_seed,
+                    )
                     break
                 if provider == "huggingface":
                     asset = _download_huggingface_image(scene, img_path, config, on_status=on_status)
@@ -932,7 +1518,14 @@ def generate_visuals(
                     )
                     break
                 if provider == "pollinations":
-                    asset = _download_pollinations_image(scene, img_path, config, on_status=on_status)
+                    asset = _download_pollinations_image(
+                        scene,
+                        img_path,
+                        config,
+                        on_status=on_status,
+                        shot_index=shot.shot_index,
+                        base_seed=story_seed,
+                    )
                     break
             except ProviderExhaustedError as exc:
                 exhausted_providers.add(provider)
@@ -955,6 +1548,12 @@ def generate_visuals(
                 f"Nenhuma IA da cascata conseguiu gerar a imagem da cena {shot.scene_index} "
                 f"shot {shot.shot_index}. Detalhes: {' | '.join(errors)}"
             )
+
+        if asset.media_type == "image" and is_valid_image_file(asset.media_path):
+            if shot.shot_index == 1:
+                scene_first_shot_paths[shot.scene_index] = asset.media_path
+            if shot.has_protagonist and fallback_protagonist_ref is None:
+                fallback_protagonist_ref = asset.media_path
 
         asset.shot_index = shot.shot_index
         asset.image_prompt = shot.image_prompt

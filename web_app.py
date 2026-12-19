@@ -24,7 +24,9 @@ from src.music_generator import MUSIC_MOODS
 from src.pipeline import run_video_pipeline
 from src.profiles import (
     DEFAULT_PROFILE_ID,
+    NICHE_HASHTAGS_BY_LANG,
     NICHE_TEMPLATES,
+    SUPPORTED_LANGUAGES,
     create_profile,
     delete_profile,
     get_profile,
@@ -38,11 +40,13 @@ from src.publishers.tiktok_publisher import (
     complete_tiktok_oauth_from_url,
     disconnect_tiktok,
     get_tiktok_status,
+    verify_tiktok_connection,
 )
 from src.publishers.youtube_publisher import (
     authorize_youtube,
     disconnect_youtube,
     get_youtube_status,
+    verify_youtube_connection,
 )
 from src.scheduler import (
     SchedulerEngine,
@@ -60,6 +64,12 @@ from src.scheduler import (
 )
 from src.script_generator import remove_topic_from_history
 from src.styles import VISUAL_STYLES
+from src.video_adapter import (
+    AdaptJobState,
+    ensure_english_profile_from,
+    list_adaptable_videos,
+    run_adapt_batch,
+)
 from src.visual_generator import test_fooocus_connection
 from src.visual_shots import clamp_shots_per_scene
 
@@ -143,6 +153,7 @@ class JobState:
 
 JOB = JobState()
 BATCH_JOB = BatchJobState()
+ADAPT_JOB = AdaptJobState()
 SCHEDULER = SchedulerEngine(
     on_log=JOB.log_only,
     on_progress=JOB.progress,
@@ -369,6 +380,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "profiles": [p.to_dict() for p in list_profiles()],
                     "templates": NICHE_TEMPLATES,
                     "music_moods": MUSIC_MOODS,
+                    "languages": SUPPORTED_LANGUAGES,
+                    "hashtags_by_lang": NICHE_HASHTAGS_BY_LANG,
                 }
             )
             return
@@ -440,6 +453,19 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if path == "/api/batch/status":
             self._send_json(BATCH_JOB.snapshot())
+            return
+
+        if path == "/api/adapt/candidates":
+            src_pid = (qs.get("source_profile") or [profile_id])[0].strip() or DEFAULT_PROFILE_ID
+            tgt_pid = (qs.get("target_profile") or [""])[0].strip() or None
+            try:
+                self._send_json(list_adaptable_videos(src_pid, tgt_pid))
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if path == "/api/adapt/status":
+            self._send_json(ADAPT_JOB.snapshot())
             return
 
         if path.startswith("/profile-output/"):
@@ -642,6 +668,17 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True})
             return
 
+        if self.path == "/api/accounts/test":
+            prof = get_profile(profile_id)
+            plat = str(payload.get("platform") or "all").strip().lower()
+            out: dict[str, Any] = {"profile_id": prof.id, "profile_name": prof.name}
+            if plat in ("all", "youtube"):
+                out["youtube"] = verify_youtube_connection(credentials_dir=prof.credentials_dir)
+            if plat in ("all", "tiktok"):
+                out["tiktok"] = verify_tiktok_connection(credentials_dir=prof.credentials_dir)
+            self._send_json(out)
+            return
+
         if self.path == "/api/fooocus/save":
             try:
                 self._send_json(
@@ -690,6 +727,49 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if self.path == "/api/batch/cancel":
             BATCH_JOB.request_cancel()
+            self._send_json({"ok": True})
+            return
+
+        if self.path == "/api/adapt/create-en-profile":
+            try:
+                src_pid = str(payload.get("source_profile_id") or profile_id).strip() or DEFAULT_PROFILE_ID
+                prof = ensure_english_profile_from(src_pid)
+                self._send_json(prof.to_dict())
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/adapt/start":
+            folders = [str(f).strip() for f in (payload.get("folders") or []) if str(f).strip()]
+            if not folders:
+                self._send_json({"error": "Selecione ao menos um vídeo para adaptar."}, status=400)
+                return
+            src_pid = str(payload.get("source_profile_id") or profile_id).strip() or DEFAULT_PROFILE_ID
+            tgt_pid = str(payload.get("target_profile_id") or "").strip()
+            if tgt_pid and tgt_pid == src_pid:
+                self._send_json(
+                    {"error": "Escolha um perfil de destino diferente do perfil de origem (ex.: um canal em Inglês)."},
+                    status=400,
+                )
+                return
+            if not ADAPT_JOB.start(len(folders)):
+                self._send_json({"error": "Já existe uma adaptação de vídeos em andamento."}, status=409)
+                return
+            threading.Thread(
+                target=run_adapt_batch,
+                kwargs={
+                    "params": payload,
+                    "adapt_state": ADAPT_JOB,
+                    "on_external_progress": JOB.progress,
+                    "on_external_running": JOB.set_external_running,
+                },
+                daemon=True,
+            ).start()
+            self._send_json({"ok": True, "total_videos": len(folders)})
+            return
+
+        if self.path == "/api/adapt/cancel":
+            ADAPT_JOB.request_cancel()
             self._send_json({"ok": True})
             return
 

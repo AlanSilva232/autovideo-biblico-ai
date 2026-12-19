@@ -264,10 +264,11 @@ def run_weekly_batch(
         on_external_running(True)
 
     try:
-        from src.profiles import get_profile
+        from src.profiles import get_profile, get_rotation_voices
 
         profile = get_profile(str(params.get("profile_id") or "").strip() or None)
         profile.ensure_dirs()
+        rotation_voices = get_rotation_voices(profile.language) or AUTOPILOT_VOICES
 
         slots = build_weekly_slots(
             start_date_str=params.get("start_date"),
@@ -311,7 +312,7 @@ def run_weekly_batch(
             app_cfg.target_duration_seconds = duration
             app_cfg.music_enabled = music_enabled
             app_cfg.visual_shots_per_scene = shots_per_scene
-            app_cfg.tts_voice = AUTOPILOT_VOICES[(idx - 1) % len(AUTOPILOT_VOICES)]
+            app_cfg.tts_voice = rotation_voices[(idx - 1) % len(rotation_voices)]
 
             if style_choice == "alternar":
                 app_cfg.visual_style = ROTATION_STYLES[(idx - 1) % len(ROTATION_STYLES)]

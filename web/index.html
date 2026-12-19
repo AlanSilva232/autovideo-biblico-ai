@@ -149,7 +149,8 @@
       <div class="card">
         <div class="seg">
           <button id="modeSingleBtn" class="active" onclick="setCreateMode('single')">🎬 Vídeo Único</button>
-          <button id="modeBatchBtn" onclick="setCreateMode('batch')">📦 Lote Semanal (Fooocus)</button>
+          <button id="modeBatchBtn" onclick="setCreateMode('batch')">📦 Lote Semanal</button>
+          <button id="modeAdaptBtn" onclick="setCreateMode('adapt')">🌎 Reaproveitar p/ EN</button>
         </div>
 
         <!-- MODO VÍDEO ÚNICO -->
@@ -311,6 +312,58 @@
           <div class="logs" id="batchLogs">Aguardando início do lote...</div>
           <div id="batchDoneList" style="margin-top:10px;"></div>
         </div>
+
+        <!-- MODO REAPROVEITAR / ADAPTAR PARA INGLÊS (SEM REGERAR IMAGENS) -->
+        <div id="createAdaptBox" style="display:none;">
+          <div class="muted" style="margin-bottom:10px;">
+            Reutiliza as <strong>imagens já geradas</strong> dos seus vídeos prontos — traduz o roteiro com gancho forte, gera nova narração + legendas no idioma de destino e renderiza em segundos (<strong>0 imagens regeradas</strong>).
+          </div>
+
+          <div class="row">
+            <div>
+              <label for="adaptSourceProfile">Canal de origem (vídeos prontos)</label>
+              <select id="adaptSourceProfile" onchange="loadAdaptCandidates()"></select>
+            </div>
+            <div>
+              <label for="adaptTargetProfile">Canal de destino (ex.: 🇺🇸 Inglês)</label>
+              <div style="display:flex;gap:5px;">
+                <select id="adaptTargetProfile" style="flex:1;" onchange="onAdaptTargetChange()"></select>
+                <button type="button" class="btn" title="Criar perfil em Inglês automaticamente" onclick="quickCreateEnglishProfile()">+ 🇺🇸</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="row" style="margin-top:4px;">
+            <div>
+              <label for="adaptVoice">Voz no idioma de destino</label>
+              <select id="adaptVoice"></select>
+            </div>
+            <div style="display:flex;align-items:flex-end;padding-bottom:6px;">
+              <label class="check" style="margin:0;"><input id="adaptMusic" type="checkbox" checked /> Trilha sonora</label>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px;margin-bottom:6px;">
+            <strong style="font-size:12.5px;color:var(--gold);">Vídeos prontos para reaproveitar <span id="adaptSelCount" class="badge b-warn">0</span></strong>
+            <div style="display:flex;gap:5px;">
+              <button type="button" class="btn" onclick="selectAdaptCandidates('pending')">Só pendentes</button>
+              <button type="button" class="btn" onclick="selectAdaptCandidates('all')">Todos</button>
+              <button type="button" class="btn" onclick="selectAdaptCandidates('none')">Limpar</button>
+              <button type="button" class="btn" onclick="loadAdaptCandidates()">🔄</button>
+            </div>
+          </div>
+
+          <div id="adaptCandidatesList" style="max-height:220px;overflow-y:auto;padding-right:2px;"></div>
+
+          <div style="display:flex;gap:8px;margin-top:10px;">
+            <button id="adaptStartBtn" class="cta" style="margin-top:0;flex:1;" onclick="startAdaptBatch()">🌎 ADAPTAR SELECIONADOS (SEM REGERAR IMAGENS)</button>
+            <button id="adaptCancelBtn" class="btn btn-danger" style="display:none;" onclick="cancelAdaptBatch()">🛑 Cancelar</button>
+          </div>
+          <div class="bar-bg"><div class="bar-fill" id="adaptBar"></div></div>
+          <div class="status" id="adaptStatus">Selecione os vídeos acima para adaptar para Inglês.</div>
+          <div class="logs" id="adaptLogs">Aguardando...</div>
+          <div id="adaptDoneList" style="margin-top:10px;"></div>
+        </div>
       </div>
 
       <!-- COLUNA DIREITA: PLAYER & RECENTES -->
@@ -323,6 +376,7 @@
           <button class="btn" onclick="openTikTokStudioCurrent()">🌐 TikTok Studio</button>
           <button class="btn" onclick="quickScheduleCurrent()">📅 Agendar</button>
           <button class="btn" onclick="copyKwaiCurrent()">🧡 Kwai</button>
+          <button class="btn" onclick="quickAdaptCurrent()">🌎 Adaptar p/ EN</button>
         </div>
         <div style="width:100%;margin-top:14px;">
           <div class="muted" style="text-transform:uppercase;margin-bottom:7px;font-weight:700;">Vídeos deste canal</div>
@@ -422,7 +476,10 @@
         </div>
 
         <div class="card">
-          <h2 id="accountsCardTitle">🔗 Contas Conectadas</h2>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <h2 id="accountsCardTitle" style="margin:0;">🔗 Contas Conectadas</h2>
+            <button id="testAccountsBtn" class="btn" onclick="testAccountsLive()">🔍 Testar conexões</button>
+          </div>
           <div class="list-item">
             <div>
               <strong>▶ YouTube Shorts</strong>
@@ -461,8 +518,20 @@
         <div class="tpl-row" id="nicheTemplateButtons"></div>
 
         <input id="profId" type="hidden" value="" />
-        <label for="profName">Nome do canal / perfil</label>
-        <input id="profName" type="text" placeholder="Ex: Contos Sombrios" />
+        <div class="row">
+          <div>
+            <label for="profName">Nome do canal / perfil</label>
+            <input id="profName" type="text" placeholder="Ex: Dark Bible Stories" />
+          </div>
+          <div>
+            <label for="profLang">Idioma do canal</label>
+            <select id="profLang" onchange="onProfileLangChange()">
+              <option value="pt-BR">🇧🇷 Português (Brasil)</option>
+              <option value="en-US">🇺🇸 English (US / Global)</option>
+              <option value="es-ES">🇪🇸 Español</option>
+            </select>
+          </div>
+        </div>
 
         <label for="profNicheDesc">Nicho e instruções do roteiro (livre)</label>
         <textarea id="profNicheDesc" rows="3" placeholder="Ex: Contos curtos de terror psicológico e lendas urbanas com reviravolta final..."></textarea>
@@ -559,11 +628,40 @@
   let allVideos = [];
   let allProfiles = [];
   let nicheTemplates = {};
+  let supportedLanguages = {};
+  let hashtagsByLang = {};
   let cachedAgendaItems = [];
   let activeProfileId = localStorage.getItem("autovideo_profile_id") || "biblico";
 
   const pq = () => "profile=" + encodeURIComponent(activeProfileId || "biblico");
   const getActiveProfile = () => allProfiles.find(p => p.id === activeProfileId) || allProfiles[0] || null;
+  const getLangFlag = (lang) => (supportedLanguages[lang] && supportedLanguages[lang].flag) || (lang === "en-US" ? "🇺🇸" : lang === "es-ES" ? "🇪🇸" : "🇧🇷");
+
+  function populateVoiceSelect(selectEl, lang, preferredVoice) {
+    if (!selectEl) return;
+    const meta = supportedLanguages[lang] || supportedLanguages["pt-BR"] || {
+      default_voice: "pt-BR-AntonioNeural",
+      voices: [
+        {id: "pt-BR-AntonioNeural", label: "Antônio (Masculina)"},
+        {id: "pt-BR-FranciscaNeural", label: "Francisca (Feminina)"},
+        {id: "pt-BR-ThalitaMultilingualNeural", label: "Thalita (Feminina)"}
+      ]
+    };
+    const voices = meta.voices || [];
+    selectEl.innerHTML = voices.map(v => `<option value="${v.id}">${v.label}</option>`).join("");
+    const chosen = voices.some(v => v.id === preferredVoice) ? preferredVoice : (meta.default_voice || (voices[0] && voices[0].id) || "");
+    if (chosen) selectEl.value = chosen;
+  }
+
+  function onProfileLangChange() {
+    const lang = document.getElementById("profLang").value || "pt-BR";
+    const nicheKey = document.getElementById("profNicheKey").value || "livre";
+    populateVoiceSelect(document.getElementById("profVoice"), lang, "");
+    const localizedTags = (hashtagsByLang[lang] && hashtagsByLang[lang][nicheKey]) || null;
+    if (localizedTags && localizedTags.length) {
+      document.getElementById("profHashtags").value = localizedTags.join(" ");
+    }
+  }
 
   function openTab(name, btn) {
     document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
@@ -576,35 +674,46 @@
 
   function setCreateMode(mode) {
     const isSingle = mode === "single";
+    const isBatch = mode === "batch";
+    const isAdapt = mode === "adapt";
     document.getElementById("createSingleBox").style.display = isSingle ? "block" : "none";
-    document.getElementById("createBatchBox").style.display = isSingle ? "none" : "block";
+    document.getElementById("createBatchBox").style.display = isBatch ? "block" : "none";
+    document.getElementById("createAdaptBox").style.display = isAdapt ? "block" : "none";
     document.getElementById("modeSingleBtn").classList.toggle("active", isSingle);
-    document.getElementById("modeBatchBtn").classList.toggle("active", !isSingle);
-    if (!isSingle) { loadFooocusConfig(); pollBatchStatus(); }
+    document.getElementById("modeBatchBtn").classList.toggle("active", isBatch);
+    document.getElementById("modeAdaptBtn").classList.toggle("active", isAdapt);
+    if (isBatch) { loadFooocusConfig(); pollBatchStatus(); }
+    if (isAdapt) { populateAdaptProfileSelects(); loadAdaptCandidates(); pollAdaptStatus(); }
   }
 
   function applyActiveProfileToUI() {
     const prof = getActiveProfile();
     if (!prof) return;
-    document.getElementById("topicLabel").textContent = `Tema para ${prof.emoji || "🎬"} ${prof.name} (deixe vazio para sortear)`;
+    const lang = prof.language || "pt-BR";
+    const flag = getLangFlag(lang);
+    document.getElementById("topicLabel").textContent = `Tema para ${prof.emoji || "🎬"} ${prof.name} ${flag} (deixe vazio para sortear)`;
     document.getElementById("singleStyle").value = prof.default_style || "3d";
     document.getElementById("batchStyle").value = prof.default_style || "3d";
-    document.getElementById("voice").value = prof.default_voice || "pt-BR-AntonioNeural";
+    populateVoiceSelect(document.getElementById("voice"), lang, prof.default_voice || "");
     document.getElementById("musicMood").value = prof.music_mood || "celestial";
-    document.getElementById("accountsCardTitle").textContent = `🔗 Contas de ${prof.emoji || "🎬"} ${prof.name}`;
+    document.getElementById("accountsCardTitle").textContent = `🔗 Contas de ${prof.emoji || "🎬"} ${prof.name} ${flag}`;
   }
 
   async function loadProfiles() {
     const data = await (await fetch("/api/profiles")).json();
     allProfiles = data.profiles || [];
     nicheTemplates = data.templates || {};
+    supportedLanguages = data.languages || {};
+    hashtagsByLang = data.hashtags_by_lang || {};
     if (!allProfiles.some(p => p.id === activeProfileId) && allProfiles.length) activeProfileId = allProfiles[0].id;
     localStorage.setItem("autovideo_profile_id", activeProfileId);
     document.getElementById("activeProfileSelect").innerHTML = allProfiles.map(p =>
-      `<option value="${p.id}" ${p.id === activeProfileId ? "selected" : ""}>${p.emoji || "🎬"} ${p.name}</option>`
+      `<option value="${p.id}" ${p.id === activeProfileId ? "selected" : ""}>${p.emoji || "🎬"} ${p.name} (${getLangFlag(p.language || "pt-BR")})</option>`
     ).join("");
+    populateVoiceSelect(document.getElementById("profVoice"), document.getElementById("profLang").value || "pt-BR", "");
     applyActiveProfileToUI();
     renderProfilesTab();
+    populateAdaptProfileSelects();
   }
 
   async function switchProfile(pid) {
@@ -619,17 +728,19 @@
   function applyNicheTemplate(k) {
     const t = nicheTemplates[k];
     if (!t) return;
+    const lang = document.getElementById("profLang").value || "pt-BR";
     document.getElementById("profNicheKey").value = k;
     document.getElementById("profEmoji").value = t.emoji || "🎬";
     document.getElementById("profNicheDesc").value = t.niche_description || "";
     document.getElementById("profTone").value = t.tone_instructions || "";
     document.getElementById("profStyle").value = t.default_style || "3d";
     document.getElementById("profMood").value = t.music_mood || "epico";
-    document.getElementById("profVoice").value = t.default_voice || "pt-BR-AntonioNeural";
+    populateVoiceSelect(document.getElementById("profVoice"), lang, lang === "pt-BR" ? (t.default_voice || "") : "");
     document.getElementById("profRate").value = t.tts_rate || "-2%";
     document.getElementById("profPitch").value = t.tts_pitch || "-4Hz";
     document.getElementById("profColor").value = t.caption_highlight_color || "#FFD447";
-    document.getElementById("profHashtags").value = (t.default_hashtags || []).join(" ");
+    const localizedTags = (hashtagsByLang[lang] && hashtagsByLang[lang][k]) || t.default_hashtags || [];
+    document.getElementById("profHashtags").value = localizedTags.join(" ");
     document.getElementById("profBadge").checked = !!t.show_top_badge;
   }
 
@@ -637,6 +748,8 @@
     document.getElementById("profId").value = "";
     document.getElementById("profileFormTitle").textContent = "➕ Novo Perfil / Nicho";
     document.getElementById("profName").value = "";
+    document.getElementById("profLang").value = "pt-BR";
+    populateVoiceSelect(document.getElementById("profVoice"), "pt-BR", "");
     document.getElementById("profHandle").value = "";
     document.getElementById("profSeeds").value = "";
   }
@@ -644,9 +757,11 @@
   function editProfileInForm(pid) {
     const p = allProfiles.find(x => x.id === pid);
     if (!p) return;
+    const lang = p.language || "pt-BR";
     document.getElementById("profId").value = p.id;
     document.getElementById("profileFormTitle").textContent = `✏️ Editando: ${p.emoji || "🎬"} ${p.name}`;
     document.getElementById("profName").value = p.name || "";
+    document.getElementById("profLang").value = lang;
     document.getElementById("profHandle").value = p.handle || "";
     document.getElementById("profNicheKey").value = p.niche_key || "livre";
     document.getElementById("profEmoji").value = p.emoji || "🎬";
@@ -654,7 +769,7 @@
     document.getElementById("profTone").value = p.tone_instructions || "";
     document.getElementById("profStyle").value = p.default_style || "3d";
     document.getElementById("profMood").value = p.music_mood || "celestial";
-    document.getElementById("profVoice").value = p.default_voice || "pt-BR-AntonioNeural";
+    populateVoiceSelect(document.getElementById("profVoice"), lang, p.default_voice || "");
     document.getElementById("profRate").value = p.tts_rate || "-2%";
     document.getElementById("profPitch").value = p.tts_pitch || "-4Hz";
     document.getElementById("profColor").value = p.caption_highlight_color || "#FFD447";
@@ -668,6 +783,7 @@
     const payload = {
       id: existingId || undefined,
       name: document.getElementById("profName").value.trim(),
+      language: document.getElementById("profLang").value || "pt-BR",
       handle: document.getElementById("profHandle").value.trim(),
       niche_key: document.getElementById("profNicheKey").value,
       emoji: document.getElementById("profEmoji").value.trim() || "🎬",
@@ -719,10 +835,11 @@
     if (!listBox) return;
     listBox.innerHTML = allProfiles.map(p => {
       const act = p.id === activeProfileId;
+      const lang = p.language || "pt-BR";
       return `
         <div class="list-item" style="${act ? 'border-color:var(--gold);background:#201a10;' : ''}">
           <div>
-            <strong>${p.emoji || "🎬"} ${p.name}</strong> ${act ? '<span class="badge b-ok">Ativo</span>' : ''}
+            <strong>${p.emoji || "🎬"} ${p.name}</strong> <span class="badge">${getLangFlag(lang)} ${lang}</span> ${act ? '<span class="badge b-ok">Ativo</span>' : ''}
             <div class="muted">${p.niche_key} · ${p.default_style} · trilha ${p.music_mood}</div>
           </div>
           <div style="display:flex;gap:5px;">
@@ -977,6 +1094,193 @@
     wasBatchRunning = !!st.running;
   }
 
+  // --- REAPROVEITAR / ADAPTAR VÍDEOS PARA OUTRO IDIOMA (INGLÊS) ---
+  let adaptCandidates = [];
+  let wasAdaptRunning = false;
+
+  function populateAdaptProfileSelects(preferredSourceId, preferredTargetId) {
+    const srcSel = document.getElementById("adaptSourceProfile");
+    const tgtSel = document.getElementById("adaptTargetProfile");
+    if (!srcSel || !tgtSel || !allProfiles.length) return;
+
+    const prevSrc = preferredSourceId || srcSel.value || activeProfileId || allProfiles[0].id;
+    srcSel.innerHTML = allProfiles.map(p =>
+      `<option value="${p.id}">${p.emoji || "🎬"} ${p.name} (${getLangFlag(p.language || "pt-BR")})</option>`
+    ).join("");
+    if (allProfiles.some(p => p.id === prevSrc)) srcSel.value = prevSrc;
+
+    const enProfile = allProfiles.find(p => (p.language || "").toLowerCase().startsWith("en") && p.id !== srcSel.value);
+    const otherProfile = allProfiles.find(p => p.id !== srcSel.value);
+    const prevTgt = preferredTargetId || tgtSel.value || (enProfile ? enProfile.id : (otherProfile ? otherProfile.id : ""));
+
+    const targetOpts = allProfiles
+      .filter(p => p.id !== srcSel.value)
+      .map(p => `<option value="${p.id}">${p.emoji || "🎬"} ${p.name} (${getLangFlag(p.language || "pt-BR")})</option>`);
+    targetOpts.unshift('<option value="">✨ Criar perfil em Inglês (🇺🇸 en-US) automaticamente</option>');
+    tgtSel.innerHTML = targetOpts.join("");
+    if (prevTgt && allProfiles.some(p => p.id === prevTgt && p.id !== srcSel.value)) {
+      tgtSel.value = prevTgt;
+    } else if (enProfile) {
+      tgtSel.value = enProfile.id;
+    } else {
+      tgtSel.value = "";
+    }
+    populateAdaptVoiceSelect();
+  }
+
+  function populateAdaptVoiceSelect() {
+    const tgtSel = document.getElementById("adaptTargetProfile");
+    const voiceSel = document.getElementById("adaptVoice");
+    if (!voiceSel) return;
+    const tgtId = tgtSel ? tgtSel.value : "";
+    const tgtProf = allProfiles.find(p => p.id === tgtId);
+    const lang = tgtProf ? (tgtProf.language || "en-US") : "en-US";
+    const meta = supportedLanguages[lang] || supportedLanguages["en-US"] || {voices: []};
+    const voices = meta.voices || [];
+    voiceSel.innerHTML =
+      `<option value="alternar" selected>✨ Alternar vozes (${getLangFlag(lang)} ${lang})</option>` +
+      voices.map(v => `<option value="${v.id}">${v.label}</option>`).join("");
+  }
+
+  function onAdaptTargetChange() {
+    populateAdaptVoiceSelect();
+    loadAdaptCandidates();
+  }
+
+  async function quickCreateEnglishProfile() {
+    const srcId = (document.getElementById("adaptSourceProfile") || {}).value || activeProfileId;
+    const res = await fetch("/api/adapt/create-en-profile", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({source_profile_id: srcId})
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || "Erro ao criar perfil em Inglês."); return; }
+    await loadProfiles();
+    populateAdaptProfileSelects(srcId, data.id);
+    await loadAdaptCandidates();
+    alert(`Perfil "${data.name}" (${data.language}) pronto como destino!`);
+  }
+
+  function updateAdaptSelectedCount() {
+    const checks = document.querySelectorAll(".adapt-chk:checked");
+    const badge = document.getElementById("adaptSelCount");
+    if (badge) badge.textContent = String(checks.length);
+  }
+
+  function selectAdaptCandidates(mode) {
+    document.querySelectorAll(".adapt-chk").forEach(chk => {
+      if (mode === "all") chk.checked = true;
+      else if (mode === "none") chk.checked = false;
+      else chk.checked = chk.dataset.adapted !== "1";
+    });
+    updateAdaptSelectedCount();
+  }
+
+  async function loadAdaptCandidates(preselectFolder) {
+    const srcSel = document.getElementById("adaptSourceProfile");
+    const tgtSel = document.getElementById("adaptTargetProfile");
+    const box = document.getElementById("adaptCandidatesList");
+    if (!srcSel || !box) return;
+    const srcId = srcSel.value || activeProfileId;
+    const tgtId = tgtSel ? tgtSel.value : "";
+    box.innerHTML = '<div class="muted">Carregando vídeos prontos...</div>';
+    const qs = `source_profile=${encodeURIComponent(srcId)}&target_profile=${encodeURIComponent(tgtId)}`;
+    const res = await fetch("/api/adapt/candidates?" + qs);
+    adaptCandidates = res.ok ? await res.json() : [];
+    if (!adaptCandidates.length) {
+      box.innerHTML = '<div class="muted">Nenhum vídeo com imagens completas encontrado neste canal de origem.</div>';
+      updateAdaptSelectedCount();
+      return;
+    }
+    box.innerHTML = adaptCandidates.map(it => {
+      const checked = preselectFolder ? (it.folder === preselectFolder) : !it.already_adapted;
+      const statusBadge = it.already_adapted
+        ? '<span class="badge b-ok">✅ Já adaptado</span>'
+        : '<span class="badge b-warn">Pendente</span>';
+      return `
+        <label class="list-item" style="cursor:pointer;margin-bottom:6px;align-items:center;">
+          <div style="display:flex;align-items:center;gap:9px;flex:1;min-width:180px;">
+            <input type="checkbox" class="adapt-chk" value="${it.folder.replace(/"/g, "&quot;")}" data-adapted="${it.already_adapted ? "1" : "0"}" ${checked ? "checked" : ""} onchange="updateAdaptSelectedCount()" style="width:auto;accent-color:var(--gold);" />
+            <div>
+              <div style="font-size:12.5px;font-weight:600;color:var(--text);">${it.title}</div>
+              <div class="muted">${it.images_count} imgs · ${it.style}${it.bible_reference ? " · " + it.bible_reference : ""}</div>
+            </div>
+          </div>
+          <div>${statusBadge}</div>
+        </label>`;
+    }).join("");
+    updateAdaptSelectedCount();
+  }
+
+  function quickAdaptCurrent() {
+    if (!currentVideo) return;
+    setCreateMode("adapt");
+    populateAdaptProfileSelects(activeProfileId, "");
+    loadAdaptCandidates(currentVideo.folder);
+  }
+
+  async function startAdaptBatch() {
+    const folders = Array.from(document.querySelectorAll(".adapt-chk:checked")).map(c => c.value);
+    if (!folders.length) { alert("Selecione ao menos um vídeo para adaptar."); return; }
+    const srcId = document.getElementById("adaptSourceProfile").value || activeProfileId;
+    const tgtId = document.getElementById("adaptTargetProfile").value || "";
+    const voice = document.getElementById("adaptVoice").value || "alternar";
+    const music = document.getElementById("adaptMusic").checked;
+    const res = await fetch("/api/adapt/start", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        source_profile_id: srcId,
+        target_profile_id: tgtId,
+        folders,
+        voice,
+        music
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) { alert(data.error || "Erro ao iniciar adaptação."); return; }
+    pollAdaptStatus();
+  }
+
+  async function cancelAdaptBatch() {
+    if (!confirm("Parar após finalizar o vídeo atual?")) return;
+    await fetch("/api/adapt/cancel", {method: "POST"});
+    pollAdaptStatus();
+  }
+
+  async function previewAdaptedVideo(item) {
+    if (!item || !item.url) return;
+    if (item.target_profile_id && item.target_profile_id !== activeProfileId) {
+      await loadProfiles();
+      await switchProfile(item.target_profile_id);
+    }
+    showVideo(item);
+  }
+
+  async function pollAdaptStatus() {
+    const st = await (await fetch("/api/adapt/status")).json();
+    const bar = document.getElementById("adaptBar");
+    if (!bar) return;
+    bar.style.width = (st.overall_pct || 0) + "%";
+    document.getElementById("adaptStatus").textContent = st.status_text || "";
+    const logEl = document.getElementById("adaptLogs");
+    const txt = (st.logs || []).join("\n");
+    if (txt && logEl.textContent !== txt) { logEl.textContent = txt; logEl.scrollTop = logEl.scrollHeight; }
+    document.getElementById("adaptStartBtn").disabled = !!st.running;
+    document.getElementById("adaptCancelBtn").style.display = st.running ? "inline-block" : "none";
+    const done = st.completed || [], failed = st.failed || [];
+    if (done.length || failed.length) {
+      document.getElementById("adaptDoneList").innerHTML =
+        done.map(d => `<div class="list-item"><div><strong>✅ ${d.title}</strong><div class="muted">${d.voice} · ${d.duration}s</div></div><button class="btn" onclick='previewAdaptedVideo(${JSON.stringify(d).replace(/'/g, "&apos;")})'>▶ Ver</button></div>`).join("") +
+        failed.map(f => `<div class="list-item"><div><strong>❌ ${f.source_folder}</strong></div><div class="muted" style="color:var(--err);">${f.error}</div></div>`).join("");
+    }
+    if (wasAdaptRunning && !st.running) {
+      await loadProfiles();
+      loadAdaptCandidates();
+      loadVideos();
+    }
+    wasAdaptRunning = !!st.running;
+  }
+
   // --- POSTAGENS (PENDENTES TIKTOK + AGENDA + PILOTO) ---
   async function loadPendingTikTok() {
     const items = await (await fetch("/api/tiktok-pending?" + pq())).json();
@@ -1220,6 +1524,33 @@
     loadAccounts();
   }
 
+  async function testAccountsLive() {
+    const btn = document.getElementById("testAccountsBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ Testando..."; }
+    document.getElementById("ytStatus").textContent = "Testando login real na API do YouTube...";
+    document.getElementById("ttStatus").textContent = "Testando login real na API do TikTok...";
+    try {
+      const res = await fetch("/api/accounts/test", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({profile_id: activeProfileId, platform: "all"})
+      });
+      const d = await res.json();
+      const yt = d.youtube || {}, tt = d.tiktok || {};
+      document.getElementById("ytStatus").innerHTML = yt.ok
+        ? `<span class="badge b-ok">✅ ${yt.channel_title || "Logado"}</span> <span class="muted">${yt.custom_url || "Sessão confirmada"}</span>`
+        : `<span class="badge b-err">❌ Deslogado/Erro</span> <span class="muted">${yt.error || "Não conectado"}</span>`;
+      document.getElementById("ttStatus").innerHTML = tt.ok
+        ? `<span class="badge b-ok">✅ ${tt.display_name || "Logado"} (${tt.publish_mode || "inbox"})</span> <span class="muted">Sessão confirmada</span>`
+        : `<span class="badge b-err">❌ Deslogado/Erro</span> <span class="muted">${tt.error || "Não conectado"}</span>`;
+    } catch (e) {
+      document.getElementById("ytStatus").innerHTML = `<span class="badge b-err">Erro ao testar</span>`;
+      document.getElementById("ttStatus").innerHTML = `<span class="badge b-err">Erro ao testar</span>`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "🔍 Testar conexões"; }
+    }
+  }
+
   // --- INIT ---
   const defDt = new Date(Date.now() + 60 * 60000);
   document.getElementById("schedDate").value = new Date(defDt.getTime() - defDt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -1227,9 +1558,9 @@
   document.getElementById("batchStartDate").value = new Date(tom.getTime() - tom.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 
   loadProfiles().then(() => {
-    loadVideos(); loadPendingTikTok(); loadFooocusConfig(); pollStatus(); pollBatchStatus(); loadAccounts();
+    loadVideos(); loadPendingTikTok(); loadFooocusConfig(); pollStatus(); pollBatchStatus(); pollAdaptStatus(); loadAccounts();
   });
-  setInterval(() => { pollStatus(); pollBatchStatus(); }, 2500);
+  setInterval(() => { pollStatus(); pollBatchStatus(); pollAdaptStatus(); }, 2500);
 </script>
 </body>
 </html>

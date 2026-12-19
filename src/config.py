@@ -78,8 +78,11 @@ class AppConfig:
     caption_font_size: int
     output_dir: Path
     visual_shots_per_scene: int = 2
+    character_consistency: bool = True
+    fooocus_character_mode: str = "faceswap_ip"  # faceswap_ip | ip_only | off
     # Multi-Nicho / Perfil ativo (padrão mantém compatibilidade 100% com o canal bíblico)
     profile_id: str = "biblico"
+    language: str = "pt-BR"
     niche_key: str = "biblico"
     niche_description: str = ""
     tone_instructions: str = ""
@@ -105,6 +108,12 @@ class AppConfig:
         music_flag = os.getenv("MUSIC_ENABLED", "true").strip().lower()
         music_enabled = music_flag not in ("0", "false", "no", "off", "nao")
 
+        char_consistency_flag = os.getenv("CHARACTER_CONSISTENCY", "true").strip().lower()
+        character_consistency = char_consistency_flag not in ("0", "false", "no", "off", "nao")
+        fooocus_char_mode = os.getenv("FOOOCUS_CHARACTER_MODE", "faceswap_ip").strip().lower()
+        if fooocus_char_mode not in ("faceswap_ip", "ip_only", "off"):
+            fooocus_char_mode = "faceswap_ip"
+
         return cls(
             llm_provider=os.getenv("LLM_PROVIDER", "auto").strip().lower(),
             gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
@@ -115,6 +124,8 @@ class AppConfig:
             visual_provider_order=parsed_order,
             visual_style=os.getenv("VISUAL_STYLE", "3d").strip().lower(),
             visual_shots_per_scene=clamp_shots_per_scene(os.getenv("VISUAL_SHOTS_PER_SCENE", "2")),
+            character_consistency=character_consistency,
+            fooocus_character_mode=fooocus_char_mode,
             fooocus_api_url=os.getenv("FOOOCUS_API_URL", "").strip().rstrip("/"),
             fooocus_performance=os.getenv("FOOOCUS_PERFORMANCE", "Speed").strip(),
             google_image_model=os.getenv("GOOGLE_IMAGE_MODEL", "gemini-3.1-flash-image").strip(),

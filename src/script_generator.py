@@ -12,6 +12,12 @@ import requests
 
 from src.config import AppConfig
 from src.models import Scene, VideoScript
+from src.profiles import (
+    NICHE_CTAS_BY_LANG,
+    NICHE_HASHTAGS_BY_LANG,
+    get_language_meta,
+    normalize_language,
+)
 from src.styles import VisualStylePreset, get_visual_style
 
 
@@ -70,6 +76,11 @@ NARRATIVE_ANGLES: list[dict[str, str]] = [
             "da história (no meio da tempestade, do confronto ou do perigo iminente), prendendo a atenção de imediato. "
             "Na Cena 2, volte brevemente para explicar como o personagem chegou ali, e então siga até a virada e a lição final."
         ),
+        "instruction_en": (
+            "NARRATIVE ANGLE — IN MEDIA RES: Open Scene 1 at the single most tense, dramatic second of the story "
+            "(in the middle of the storm, confrontation, or immediate danger) to lock attention instantly. "
+            "In Scene 2, briefly step back to show how the protagonist ended up there, then drive toward the climax and payoff."
+        ),
     },
     {
         "name": "Contexto Histórico Oculto",
@@ -77,6 +88,10 @@ NARRATIVE_ANGLES: list[dict[str, str]] = [
             "ABORDAGEM NARRATIVA — CONTEXTO HISTÓRICO OCULTO: Enriqueça a história com detalhes culturais, geográficos "
             "ou históricos reais do Oriente Médio antigo (costumes da época, peso real das leis, distância, clima ou simbolismo) "
             "que revelam um significado profundo que quase ninguém percebe numa leitura superficial."
+        ),
+        "instruction_en": (
+            "NARRATIVE ANGLE — HIDDEN CONTEXT: Enrich the story with vivid historical, cultural, geographic, or psychological details "
+            "(real customs, stakes, setting, weather, or symbolism) that reveal a deeper meaning almost everyone misses at first glance."
         ),
     },
     {
@@ -86,6 +101,10 @@ NARRATIVE_ANGLES: list[dict[str, str]] = [
             "— seu medo real, cansaço, dúvida, solidão ou sentimento de incapacidade — antes de revelar como a graça "
             "e o poder de Deus atuaram justamente na sua fraqueza."
         ),
+        "instruction_en": (
+            "NARRATIVE ANGLE — HUMAN VULNERABILITY: Reveal the deeply human side of the protagonist — real fear, exhaustion, "
+            "doubt, isolation, or feeling overwhelmed — before showing the turning point that changed everything."
+        ),
     },
     {
         "name": "Paradoxo e Estratégia Improvável",
@@ -93,6 +112,10 @@ NARRATIVE_ANGLES: list[dict[str, str]] = [
             "ABORDAGEM NARRATIVA — PARADOXO E ESTRATÉGIA IMPROVÁVEL: Destaque o contraste chocante entre a lógica humana "
             "e o agir de Deus — mostrando por que o plano, a pessoa ou o recurso escolhido parecia absurdo aos olhos do mundo, "
             "mas foi exatamente o instrumento do milagre."
+        ),
+        "instruction_en": (
+            "NARRATIVE ANGLE — UNLIKELY PARADOX: Highlight the shocking contrast between ordinary expectations and what actually "
+            "happened — showing why the choice, person, or twist seemed impossible at first, yet proved decisive."
         ),
     },
     {
@@ -102,6 +125,10 @@ NARRATIVE_ANGLES: list[dict[str, str]] = [
             "como se estivesse ali no meio da cena observando tudo de perto — o silêncio tenso, os rostos ao redor, o som "
             "do vento ou da multidão e o espanto de quem presenciou o impossível acontecer."
         ),
+        "instruction_en": (
+            "NARRATIVE ANGLE — EYEWITNESS IMMERSION: Narrate with vivid sensory immersion, placing the viewer right inside "
+            "the scene — the tense silence, the faces in the room, the sound of the wind or crowd, and the awe of witnessing it firsthand."
+        ),
     },
 ]
 
@@ -110,49 +137,114 @@ HOOK_FORMULAS: list[dict[str, str]] = [
     {
         "name": "Choque e Contraste",
         "instruction": (
-            "FÓRMULA DO GANCHO (PRIMEIROS 3 SEGUNDOS) — CHOQUE E CONTRASTE: "
-            "A primeiríssima frase da Cena 1 deve ter no máximo 16 palavras e abrir com uma imagem extrema ou contraste impossível "
-            "que faz o espectador travar o dedo na tela na hora (ex.: 'Um único homem desceu em uma cova no meio da neve para encarar um leão faminto.')."
+            "FÓRMULA DO GANCHO (0–2.5 SEGUNDOS) — CHOQUE BRUTAL: "
+            "A PRIMEIRA frase da Cena 1 deve ter ENTRE 6 E 11 PALAVRAS e abrir direto com um fato extremo, "
+            "número chocante ou contraste impossível — sem introdução nem descrição de cenário "
+            "(ex.: 'Ele pulou sozinho numa cova congelada para encarar um leão faminto.' ou "
+            "'Três homens entraram numa fornalha acesa — e saíram sem nenhum arranhão.'). "
+            "A SEGUNDA frase deve abrir um loop de curiosidade irresistível sobre o que aconteceu em seguida."
+        ),
+        "instruction_en": (
+            "OPENING HOOK FORMULA (0–2.5 SECONDS) — BRUTAL SHOCK & CONTRAST: "
+            "The VERY FIRST sentence of Scene 1 must be ONLY 6 to 11 words and hit immediately with an extreme fact, "
+            "shocking number, or impossible contrast—zero throat-clearing, zero scenery setup "
+            "(e.g., 'He jumped alone into a frozen pit to face a starving lion.' or "
+            "'Three men walked into a white-hot furnace—and left without a single burn.'). "
+            "The SECOND sentence must open an irresistible curiosity loop."
         ),
     },
     {
-        "name": "Pergunta Provocativa",
+        "name": "Verdade Oculta",
         "instruction": (
-            "FÓRMULA DO GANCHO (PRIMEIROS 3 SEGUNDOS) — PERGUNTA PROVOCATIVA: "
-            "A primeiríssima frase da Cena 1 deve ter no máximo 16 palavras e jogar o espectador dentro de um dilema extremo "
-            "(ex.: 'O que você faria se o homem mais poderoso do mundo proibisse você de orar sob pena de morte?')."
+            "FÓRMULA DO GANCHO (0–2.5 SEGUNDOS) — VERDADE OCULTA / QUEBRA DE PADRÃO: "
+            "A PRIMEIRA frase da Cena 1 deve ter ENTRE 6 E 11 PALAVRAS e derrubar o que todo mundo acha que sabe, "
+            "apontando um detalhe escondido ou chocante "
+            "(ex.: 'Davi não pegou cinco pedras por medo de errar o alvo.' ou "
+            "'Quase ninguém percebe o detalhe assustador escondido nessa passagem.'). "
+            "A SEGUNDA frase promete a revelação sem entregar o final ainda."
+        ),
+        "instruction_en": (
+            "OPENING HOOK FORMULA (0–2.5 SECONDS) — HIDDEN TRUTH / PATTERN INTERRUPT: "
+            "The VERY FIRST sentence of Scene 1 must be ONLY 6 to 11 words and shatter what everyone assumes, "
+            "pointing to an overlooked, shocking detail "
+            "(e.g., 'David did not pick five stones because he might miss.' or "
+            "'Almost everyone misses the chilling detail hidden inside this story.'). "
+            "The SECOND sentence locks in the curiosity gap without spoiling the ending."
         ),
     },
     {
-        "name": "Detalhe Oculto",
+        "name": "Decisão Impensável",
         "instruction": (
-            "FÓRMULA DO GANCHO (PRIMEIROS 3 SEGUNDOS) — DETALHE OCULTO / QUEBRA DE PADRÃO: "
-            "A primeiríssima frase da Cena 1 deve ter no máximo 17 palavras e desafiar o que quase todo mundo acha que sabe sobre a passagem "
-            "(ex.: 'Quase todo mundo lembra da pedra de Davi, mas ignora o detalhe silencioso que realmente derrubou Golias.')."
+            "FÓRMULA DO GANCHO (0–2.5 SEGUNDOS) — DECISÃO IMPENSÁVEL / PROIBIÇÃO MORTAL: "
+            "A PRIMEIRA frase da Cena 1 deve ter ENTRE 6 E 11 PALAVRAS e jogar o espectador direto numa ordem absurda, "
+            "lei mortal ou escolha suicida que desafia toda lógica "
+            "(ex.: 'O rei decretou pena de morte para quem orasse. Ele abriu a janela.' ou "
+            "'O elevador parou num andar que não existe na planta do prédio.'). "
+            "A SEGUNDA frase mostra a consequência imediata que prende o espectador."
+        ),
+        "instruction_en": (
+            "OPENING HOOK FORMULA (0–2.5 SECONDS) — UNTHINKABLE CHOICE / DEADLY RULE: "
+            "The VERY FIRST sentence of Scene 1 must be ONLY 6 to 11 words and drop the viewer straight into a deadly rule "
+            "or unthinkable choice that defies all logic "
+            "(e.g., 'The king made prayer punishable by death. He opened his window anyway.' or "
+            "'The elevator stopped on a floor that does not exist on the blueprints.'). "
+            "The SECOND sentence escalates the immediate stakes."
         ),
     },
     {
-        "name": "Urgência Imediata",
+        "name": "Segundos Antes do Fim",
         "instruction": (
-            "FÓRMULA DO GANCHO (PRIMEIROS 3 SEGUNDOS) — URGÊNCIA IMEDIATA: "
-            "A primeiríssima frase da Cena 1 deve ter no máximo 16 palavras e criar sensação imediata de contagem regressiva ou perigo "
-            "(ex.: 'Faltavam poucas horas para uma cidade inteira cair, quando Deus deu a ordem mais improvável da história.')."
+            "FÓRMULA DO GANCHO (0–2.5 SEGUNDOS) — SEGUNDOS ANTES DO PONTO SEM RETORNO: "
+            "A PRIMEIRA frase da Cena 1 deve ter ENTRE 6 E 11 PALAVRAS e começar literalmente no segundo em que a tragédia "
+            "ou execução está prestes a acontecer "
+            "(ex.: 'A espada já estava no alto quando uma voz cortou o céu.' ou "
+            "'A porta da arca foi trancada por fora — e os risos pararam na hora.'). "
+            "A SEGUNDA frase congela a tensão e faz o espectador precisar descobrir como tudo mudou."
+        ),
+        "instruction_en": (
+            "OPENING HOOK FORMULA (0–2.5 SECONDS) — SECONDS BEFORE THE POINT OF NO RETURN: "
+            "The VERY FIRST sentence of Scene 1 must be ONLY 6 to 11 words and start at the exact second disaster "
+            "or execution is about to strike "
+            "(e.g., 'The blade was already raised when a voice split the sky.' or "
+            "'The ark door slammed shut from the outside—and the laughter died instantly.'). "
+            "The SECOND sentence freezes the tension so the viewer cannot scroll away."
         ),
     },
     {
-        "name": "Emoção Direta",
+        "name": "Confronto Impossível",
         "instruction": (
-            "FÓRMULA DO GANCHO (PRIMEIROS 3 SEGUNDOS) — EMOÇÃO DIRETA AO CORAÇÃO: "
-            "A primeiríssima frase da Cena 1 deve ter no máximo 17 palavras e falar direto com quem está cansado ou esperando resposta "
-            "(ex.: 'Se hoje você sente que Deus está em silêncio, escute o que aconteceu debaixo daquela árvore no deserto.')."
+            "FÓRMULA DO GANCHO (0–2.5 SEGUNDOS) — CONFRONTO DESIGUAL / DUELO IMPOSSÍVEL: "
+            "A PRIMEIRA frase da Cena 1 deve ter ENTRE 6 E 11 PALAVRAS e colocar o fraco contra o impossível com fato concreto "
+            "(ex.: 'Um exército inteiro fugiu de um gigante. Só um garoto correu pra cima dele.' ou "
+            "'Quatro homens condenados marcharam sozinhos contra um império armado.'). "
+            "A SEGUNDA frase eleva o absurdo da situação e abre a curiosidade do desfecho."
+        ),
+        "instruction_en": (
+            "OPENING HOOK FORMULA (0–2.5 SECONDS) — IMPOSSIBLE SHOWDOWN: "
+            "The VERY FIRST sentence of Scene 1 must be ONLY 6 to 11 words pitting the underdog against impossible odds "
+            "with concrete stakes "
+            "(e.g., 'An entire army ran from a giant. One boy ran straight at him.' or "
+            "'Four condemned outcasts walked alone into an empire’s war camp.'). "
+            "The SECOND sentence amplifies why survival seemed impossible."
         ),
     },
     {
-        "name": "Profecia e Mistério",
+        "name": "Virada Inexplicável",
         "instruction": (
-            "FÓRMULA DO GANCHO (PRIMEIROS 3 SEGUNDOS) — PROFECIA E MISTÉRIO: "
-            "A primeiríssima frase da Cena 1 deve ter no máximo 17 palavras e abrir com uma promessa ou sinal sobrenatural aparentemente impossível "
-            "(ex.: 'Tudo parecia perdido atrás de uma pedra selada havia quatro dias, até uma única voz ecoar lá fora.')."
+            "FÓRMULA DO GANCHO (0–2.5 SEGUNDOS) — ANOMALIA / EVENTO INEXPLICÁVEL: "
+            "A PRIMEIRA frase da Cena 1 deve ter ENTRE 6 E 11 PALAVRAS e abrir direto no acontecimento sobrenatural ou bizarro "
+            "sem explicar ainda o porquê "
+            "(ex.: 'Ele estava morto atrás de uma pedra há quatro dias — até ouvir o próprio nome.' ou "
+            "'À meia-noite, o chão da prisão tremeu e todas as correntes caíram juntas.'). "
+            "A SEGUNDA frase transforma o choque em mistério irresistível."
+        ),
+        "instruction_en": (
+            "OPENING HOOK FORMULA (0–2.5 SECONDS) — UNEXPLAINED ANOMALY: "
+            "The VERY FIRST sentence of Scene 1 must be ONLY 6 to 11 words and open straight on an impossible or eerie event "
+            "without explaining how yet "
+            "(e.g., 'He was dead behind a sealed stone for four days—until his name echoed outside.' or "
+            "'At midnight, the prison floor shook and every single chain unlocked at once.'). "
+            "The SECOND sentence turns the shock into an irresistible mystery."
         ),
     },
 ]
@@ -187,11 +279,32 @@ def _normalize_reference(ref: str) -> str:
     return re.sub(r"[^a-z0-9:]", "", cleaned)
 
 
+def _pick_cta_for_config(config: AppConfig | None, explicit_cta: str | None = None) -> str:
+    if explicit_cta:
+        raw_cta = explicit_cta
+    else:
+        custom_ctas = list(getattr(config, "cta_examples", []) or []) if config else []
+        if custom_ctas:
+            raw_cta = random.choice(custom_ctas)
+        else:
+            lang = normalize_language(getattr(config, "language", "pt-BR") if config else "pt-BR")
+            niche_key = (getattr(config, "niche_key", "biblico") if config else "biblico").strip().lower()
+            localized = NICHE_CTAS_BY_LANG.get(lang, {}).get(niche_key)
+            if localized:
+                raw_cta = random.choice(localized)
+            else:
+                raw_cta = random.choice(CTA_VARIATIONS)
+    try:
+        return raw_cta.format(channel="o canal")
+    except Exception:
+        return raw_cta
+
+
 def _generate_fresh_topic_with_gemini(
     excluded_entries: list[str],
     config: AppConfig,
 ) -> str | None:
-    """Quando os temas base já foram usados (ou em nicho livre), pede ao Gemini um tema inédito para o nicho ativo."""
+    """Quando os temas base já foram usados (ou em nicho livre), pede ao Gemini um tema inédito no idioma do canal."""
     if not config.gemini_api_key:
         return None
 
@@ -199,11 +312,34 @@ def _generate_fresh_topic_with_gemini(
     from google.genai import types
 
     client = genai.Client(api_key=config.gemini_api_key)
-    exclusion_block = "\n".join(f"- {item}" for item in excluded_entries[:40]) or "- (nenhum ainda)"
+    lang = normalize_language(getattr(config, "language", "pt-BR"))
+    lang_meta = get_language_meta(lang)
+    lang_name = lang_meta["llm_name"]
+    exclusion_block = "\n".join(f"- {item}" for item in excluded_entries[:40]) or "- (none yet)"
     niche_key = (getattr(config, "niche_key", "biblico") or "biblico").strip().lower()
     niche_desc = (getattr(config, "niche_description", "") or "").strip()
 
-    if niche_key == "biblico":
+    if lang != "pt-BR":
+        if niche_key == "biblico":
+            prompt = (
+                f"Suggest ONE real, compelling, cinematic Bible story or passage (preferably lesser-known, "
+                f"from the Old or New Testament) for a high-retention vertical short video in {lang_name}.\n\n"
+                "DO NOT repeat any of the topics or Bible references below:\n"
+                f"{exclusion_block}\n\n"
+                f"Return ONLY ONE line written in {lang_name} in this exact format: Short story title (Book Chapter:Verses)\n"
+                "Example: Elisha purifying the bitter waters of Jericho (2 Kings 2:19-22)"
+            )
+        else:
+            prompt = (
+                f"You are creating viral ideas for a vertical short-form video channel (Shorts/TikTok/Reels) in {lang_name}.\n"
+                f"CHANNEL NICHE ({niche_key}): {niche_desc or niche_key}\n\n"
+                f"Suggest ONE highly engaging, original, visually cinematic story premise written in {lang_name} "
+                "(1 concise sentence, no quotes, no numbering).\n\n"
+                "DO NOT repeat any of the topics below:\n"
+                f"{exclusion_block}\n\n"
+                f"Return ONLY ONE line in {lang_name}."
+            )
+    elif niche_key == "biblico":
         prompt = (
             "Sugira UMA única história ou passagem bíblica real, marcante e cinematográfica (de preferência menos óbvia, "
             "do Antigo ou Novo Testamento) para um vídeo curto de alto impacto em Português do Brasil.\n\n"
@@ -259,19 +395,186 @@ def _build_system_prompt(
     angle = narrative_angle or random.choice(NARRATIVE_ANGLES)
     hook = hook_formula or random.choice(HOOK_FORMULAS)
     niche_key = (getattr(config, "niche_key", "biblico") if config else "biblico").strip().lower()
-    channel_label = channel_name.strip() or "o nosso canal"
-
-    custom_ctas = list(getattr(config, "cta_examples", []) or []) if config else []
-    raw_cta = cta_variation or (random.choice(custom_ctas) if custom_ctas else random.choice(CTA_VARIATIONS))
-    try:
-        cta = raw_cta.format(channel="o canal")
-    except Exception:
-        cta = raw_cta
+    lang = normalize_language(getattr(config, "language", "pt-BR") if config else "pt-BR")
+    lang_meta = get_language_meta(lang)
+    lang_name = lang_meta["llm_name"]
+    cta = _pick_cta_for_config(config, cta_variation)
 
     target_words = max(165, int(target_duration * 2.35))
     words_per_scene_min = max(27, target_words // 6 - 3)
     words_per_scene_max = max(36, target_words // 6 + 6)
     has_source = bool((source_text or "").strip())
+
+    # Prompt nativo internacional para canais em Inglês (en-US) ou Espanhol (es-ES)
+    if lang != "pt-BR":
+        hook_en = hook.get("instruction_en") or hook["instruction"]
+        angle_en = angle.get("instruction_en") or angle["instruction"]
+        fallback_tags = NICHE_HASHTAGS_BY_LANG.get(lang, {}).get(niche_key) or ["#stories", "#shorts", "#viral"]
+        default_tags = list(getattr(config, "default_hashtags", []) or []) if config else []
+        tags_json = json.dumps((default_tags or fallback_tags)[:5], ensure_ascii=False)
+        show_badge = bool(getattr(config, "show_top_badge", niche_key == "biblico")) if config else (niche_key == "biblico")
+
+        if niche_key != "biblico" or has_source:
+            niche_desc = (
+                (getattr(config, "niche_description", "") if config else "").strip()
+                or "High-retention cinematic short stories."
+            )
+            tone_desc = (
+                (getattr(config, "tone_instructions", "") if config else "").strip()
+                or f"Engaging, cinematic storytelling written natively in {lang_name}."
+            )
+            tone_desc = re.sub(r"\bem\s+portugu[êe]s(?:\s+do\s+brasil)?\b", f"in {lang_name}", tone_desc, flags=re.IGNORECASE)
+            badge_rule = (
+                f'4. In "bible_reference", write a short impactful top-badge label in {lang_name} (max 24 chars, e.g., "CASE #07", "ATLANTIC • 1872", or work/passage reference).'
+                if show_badge
+                else '4. Leave "bible_reference" as an empty string "" (this channel does not display a top badge).'
+            )
+            source_rule = (
+                f"\nSTORY SUMMARY / ADAPTATION MODE ACTIVE:\n"
+                f"- The user provided a source story/text below (it may be in any language).\n"
+                f"- Faithfully adapt and summarize it into 6 cinematic scenes written natively in {lang_name}, keeping the key events, "
+                f"main characters, and twist/ending while elevating pacing, opening hook, and visual impact.\n"
+                if has_source
+                else ""
+            )
+            return f"""You are an award-winning vertical short-film scriptwriter specializing in ultra-high-retention cinematic storytelling for TikTok, YouTube Shorts, and Instagram Reels.
+
+OUTPUT LANGUAGE REQUIREMENT (STRICT):
+- Write 100% of "title", "bible_reference", "description", "hashtags", and every scene's "narration" natively and idiomatically in {lang_name}.
+- Even if the prompt topic or channel notes contain Portuguese text, translate and adapt everything naturally into {lang_name} (zero Portuguese words in narration/title/description/hashtags).
+- Keep "character_anchor", "image_prompt", and "stock_query" strictly in English for AI image generation.
+
+CHANNEL NICHE & GUIDELINES ({niche_key.upper()}):
+{niche_desc}
+
+NARRATION TONE & PACING:
+{tone_desc}
+{source_rule}
+RETENTION TARGET:
+Write an immersive, cinematic narration that EXCEEDS 62 seconds of spoken audio (target duration {target_duration} seconds — around {target_words} spoken words in total, evenly spread across 6 scenes).
+
+{hook_en}
+
+{angle_en}
+
+MANDATORY ART DIRECTION:
+{style.llm_guidance}
+
+STRICT PROHIBITIONS (NEVER USE):
+- NEVER open with greetings, channel intros ("Hello, welcome to...") or tired AI clichés like "What would you do if", "Everything seemed", "Did you know", "Once upon a time", "Today we are going to talk about", "Get ready to hear", "¿Sabías que", or "Había una vez".
+- NEVER open Scene 1 Sentence 1 with weather, scenery, sky, dust, night atmosphere, or vague poetic prose (BAD: "The sky was terribly blue...", "In a dark quiet night...", "Dust covered the valley..."). Hit the viewer with raw action, concrete danger, or an impossible fact in the VERY FIRST 4 WORDS!
+- NEVER mention any channel name or @handle in the narration — close naturally using only the generic follow-the-channel invitation below.
+- NEVER put emojis, asterisks, stage directions, or internal scene labels inside "narration".
+- NEVER depict explicit graphic gore or policy-violating violence (for horror, focus on psychological dread, suspense, atmosphere, and chills).
+
+GOLDEN RULE FOR THE FIRST 3 SECONDS (SCROLL-STOPPER HOOK):
+- Scene 1 Sentence 1 MUST be punchy, concrete, and ONLY 6 to 11 words (spoken in under 2.5 seconds). Put the shock, concrete number, threat, or unthinkable act immediately up front.
+- Scene 1 Sentence 2 MUST open a sharp curiosity loop (making the viewer NEED to see why or how it ends, without spoiling the twist yet).
+- Scene 1's "image_prompt" MUST depict a high-tension, dramatic visual freeze-frame of that exact hook moment (never a dull passive standing pose).
+
+MANDATORY RULES:
+1. Return ONLY a valid JSON object with no extra text outside the JSON.
+2. Stay 100% faithful to the channel niche, mood, and {lang_name} native phrasing.
+3. Create EXACTLY 6 well-developed scenes (each scene MUST have {words_per_scene_min} to {words_per_scene_max} words in "narration", 2 to 3 complete sentences — totaling at least {target_words} words overall):
+   - Scene 1 (SCROLL-STOPPER HOOK): Sentence 1 = razor-sharp 6–11 word shock/contrast following the OPENING HOOK FORMULA; Sentence 2–3 = immediate curiosity loop + high-stakes setup pulling the viewer straight in.
+   - Scene 2: Build the setting, mystery, stakes, or rising tension.
+   - Scene 3: Turning point / complication — something unexpected shifts everything.
+   - Scene 4: Dramatic climax — peak emotional impact, dread, or revelation with vivid sensory detail.
+   - Scene 5: Immediate aftermath / twist / striking consequence.
+   - Scene 6 (Payoff, Reflection or Final Twist + CTA): Deliver a memorable closing line fitting the niche and finish naturally (in {lang_name}, without speaking any channel name) with this call to action: "{cta}"
+{badge_rule}
+5. In "character_anchor", write in ENGLISH a crisp, concrete 18 to 32 word visual ID of the protagonist matching the story era/niche (exact age, gender, skin tone, hair color and style, facial hair if any, exact main clothing colors and silhouette, and signature prop). Avoid vague adjectives.
+6. In each scene, set "has_protagonist" to true if that protagonist is visible in the shot, or false if the shot shows only an empty setting, an object, another character alone, or the atmospheric Scene 6 closing shot.
+7. In each "image_prompt", write in ENGLISH a concrete cinematic visual description (25 to 45 words) portraying THAT exact scene:
+   - Start directly with the subject and action in the setting (do NOT repeat generic framing boilerplate).
+   - Whenever "has_protagonist" is true, directly write the protagonist's key physical traits and exact clothing colors from "character_anchor" inside the sentence — NEVER write the literal words "character_anchor" or "from character_anchor"!
+   - In SCENE 6, describe a striking atmospheric closing shot matching the niche mood (usually "has_protagonist": false).
+   - NO text, letters, logos, or watermarks in the image.
+8. In "stock_query", provide 2 to 3 simple ENGLISH keywords describing the environment.
+
+EXACT JSON FORMAT:
+{{
+  "title": "Magnetic video title in {lang_name} (max 60 characters)",
+  "bible_reference": "",
+  "character_anchor": "Weathered 38-year-old night watchman with pale tired face, short dark graying hair, stubble, wearing a dark navy wool uniform jacket with brass buttons and carrying a vintage metal flashlight",
+  "description": "Short engaging description in {lang_name} for TikTok/Shorts/Reels",
+  "hashtags": {tags_json},
+  "scenes": [
+    {{
+      "narration": "The elevator stopped on a floor that does not exist. When the doors slid open, the watchman heard his own name whispered from inside the dark.",
+      "has_protagonist": true,
+      "image_prompt": "A weathered 38-year-old night watchman with short dark graying hair in a dark navy wool uniform jacket shining his vintage metal flashlight down a fog-filled stone hallway, eerie moonlight through tall windows",
+      "stock_query": "dark misty street"
+    }}
+  ]
+}}
+"""
+
+        return f"""You are an award-winning vertical short-film scriptwriter specializing in ultra-high-retention cinematic BIBLE STORIES for TikTok, YouTube Shorts, and Instagram Reels.
+
+OUTPUT LANGUAGE REQUIREMENT (STRICT):
+- Write 100% of "title", "bible_reference", "description", "hashtags", and every scene's "narration" natively, reverently, and idiomatically in {lang_name}.
+- Even if the input topic is written in Portuguese, translate and adapt it completely into natural {lang_name} (including the Scripture book name in "bible_reference", e.g., "2 Samuel 23:20", "Genesis 22:6-14", "1 Kings 18:30-39"). Zero Portuguese words in narration, title, description, or hashtags!
+- Keep "character_anchor", "image_prompt", and "stock_query" strictly in English for AI image generation.
+
+RETENTION TARGET:
+Write a deep, moving, cinematic narration that EXCEEDS 62 seconds of spoken audio (target duration {target_duration} seconds — around {target_words} spoken words in total, well distributed across 6 scenes).
+
+{hook_en}
+
+{angle_en}
+
+MANDATORY ART DIRECTION:
+{style.llm_guidance}
+
+STRICT PROHIBITIONS (NEVER USE):
+- NEVER open with greetings, channel intros ("Hello, welcome to...") or tired AI clichés like "What would you do if", "Everything seemed", "Did you know", "In the Bible there is", "Today we are going to talk about", "Once upon a time", "Get ready to learn", "¿Sabías que", or "En la Biblia existe".
+- NEVER open Scene 1 Sentence 1 with weather, scenery, sky, dust, or slow literary throat-clearing (BAD: "The sky was clear when Noah...", "Snow fell heavily over the hills..."). Hit the viewer with raw stakes, shock, or a concrete impossible action in the VERY FIRST 4 WORDS!
+- NEVER write vague poetic filler — use crisp, vivid, human storytelling that commands attention.
+- NEVER include emojis, asterisks, stage directions, or parenthetical verse numbers inside "narration".
+- NEVER use "type Amen" and NEVER mention any channel name or @handle in the narration — close naturally using only the invitation below.
+
+GOLDEN RULE FOR THE FIRST 3 SECONDS (SCROLL-STOPPER HOOK):
+- Scene 1 Sentence 1 MUST be punchy, concrete, and ONLY 6 to 11 words (spoken in under 2.5 seconds). Put the shock, concrete number, threat, or unthinkable act immediately up front.
+- Scene 1 Sentence 2 MUST open a sharp curiosity loop (making the viewer NEED to watch until the end to learn why or how it turned around).
+- Scene 1's "image_prompt" MUST capture the peak visual tension of that opening hook (never a dull passive standing pose).
+
+MANDATORY RULES:
+1. Return ONLY a valid JSON object with no extra text outside the JSON.
+2. Stay historically and scripturally faithful, respectful, inspiring, and family-friendly (no graphic violence or blood).
+3. Create EXACTLY 6 well-developed scenes (each scene MUST have {words_per_scene_min} to {words_per_scene_max} words in "narration", 2 to 3 rich complete sentences — totaling at least {target_words} words across the whole script):
+   - Scene 1 (SCROLL-STOPPER HOOK): Sentence 1 = razor-sharp 6–11 word shock/contrast following the OPENING HOOK FORMULA; Sentence 2–3 = immediate curiosity loop + vivid stakes locking the viewer in.
+   - Scene 2: Deepen the tension, context, or conflict that made the situation humanly impossible.
+   - Scene 3: Inner turning point — faith, obedience, courage, or an unexpected strategy in the face of fear.
+   - Scene 4: Dramatic climax — the exact moment of God's intervention or deliverance with rich sensory detail.
+   - Scene 5: Immediate impact, consequence, and transformation on the protagonist and witnesses.
+   - Scene 6 (Reflection & Final Message + CTA): Offer a timeless, heartfelt takeaway for someone watching today, close with a memorable line, and finish naturally (in {lang_name}, without speaking any channel name) with this invitation: "{cta}"
+4. In "bible_reference", provide the exact Scripture passage in {lang_name} (e.g., "2 Samuel 23:20").
+5. In "character_anchor", write in ENGLISH a crisp, concrete 18 to 32 word visual ID of the protagonist (exact age, gender, skin tone, hair/beard style and color, exact ancient tunic/cloak colors and fabrics, and signature item).
+6. In each scene, set "has_protagonist" to true if that protagonist is visible in the shot, or false if the shot focuses only on another character alone, a landscape, or the serene Scene 6 closing view.
+7. In each "image_prompt", write in ENGLISH a concrete cinematic visual description (25 to 45 words) portraying THAT exact scene:
+   - Whenever "has_protagonist" is true, directly write the protagonist's key physical traits and exact ancient clothing colors inside the sentence — NEVER write the literal words "character_anchor" or "from character_anchor"!
+   - In SCENE 6 (Final Message), describe a serene, majestic ancient landscape at dawn or sunset with golden heavenly sunbeams breaking through clouds ("has_protagonist": false).
+   - NO text, letters, logos, or modern objects in the image.
+8. In "stock_query", provide 2 to 3 simple ENGLISH words describing the environment.
+
+EXACT JSON FORMAT:
+{{
+  "title": "Magnetic Bible story title in {lang_name} (max 60 characters)",
+  "bible_reference": "Book Chapter:Verses",
+  "character_anchor": "35-year-old Middle Eastern Hebrew shepherd with warm olive skin, wavy dark brown hair, short trimmed beard, wearing a cream linen tunic under a weathered olive-brown wool cloak with leather belt",
+  "description": "Short inspiring description in {lang_name} for TikTok/Shorts/Reels",
+  "hashtags": {tags_json},
+  "scenes": [
+    {{
+      "narration": "He jumped alone into a frozen pit to face a starving lion. Every seasoned warrior ran back in terror—yet what happened in the next seconds entered Scripture forever.",
+      "has_protagonist": true,
+      "image_prompt": "A 35-year-old Hebrew shepherd with short trimmed beard wearing a cream linen tunic and olive-brown wool cloak standing on a rocky desert ridge at sunset, warm golden light rays breaking through storm clouds",
+      "stock_query": "ancient desert light"
+    }}
+  ]
+}}
+"""
 
     if niche_key != "biblico" or has_source:
         niche_desc = (
@@ -317,41 +620,49 @@ DIREÇÃO DE ARTE OBRIGATÓRIA:
 {style.llm_guidance}
 
 PROIBIÇÕES ABSOLUTAS (NUNCA USE):
-- NUNCA comece o vídeo com cumprimentos, apresentações de canal ("Olá, bem-vindos...") ou clichês batidos como "Você sabia que", "Hoje vamos falar sobre", "Era uma vez" ou "Prepare-se para conhecer". Comece direto no gancho explosivo nos primeiros 2 segundos!
+- NUNCA comece o vídeo com cumprimentos, apresentações de canal ("Olá, bem-vindos...") nem com clichês batidos de IA como "O que você faria se...", "Tudo parecia...", "Você sabia que", "Hoje vamos falar sobre", "Era uma vez", "Prepare-se para conhecer" ou "Faltavam poucos passos".
+- NUNCA comece a 1ª frase da Cena 1 descrevendo clima, céu, noite, poeira ou cenário lento (RUIM: "O céu estava azul...", "Em uma noite fria...", "A poeira cobria o vale..."). Entregue o choque, o perigo, o número ou a ação impossível JÁ NAS PRIMEIRAS 4 PALAVRAS!
+- NUNCA use linguagem abstrata ou poética vazia na abertura (RUIM: "trancaram um destino impossível", "o abismo da desesperança"). Fale direto, concreto e visceral!
 - NUNCA fale o nome de nenhum canal nem @handle na narração — no encerramento use no máximo expressões neutras como "para mais histórias como essa".
 - NUNCA use emojis, asteriscos, rubricas ou títulos internos dentro de "narration".
 - NUNCA gere violência gráfica explícita, gore extremo ou conteúdo que viole políticas do YouTube/TikTok (mesmo no nicho de terror, foque em terror psicológico, suspense, atmosfera e reviravolta!).
+
+REGRA DE OURO DOS PRIMEIROS 3 SEGUNDOS (GANCHO QUE TRAVA O DEDO):
+- A PRIMEIRA frase da Cena 1 DEVE ser seca, concreta e ter NO MÁXIMO 6 a 11 palavras (menos de 2,5 segundos falados) — um soco imediato de choque, perigo real ou contraste absurdo.
+- A SEGUNDA frase da Cena 1 DEVE abrir um loop de curiosidade irresistível (fazendo quem assiste PRECISAR ficar até o final para descobrir o porquê ou como terminou, sem entregar a virada ainda).
+- O "image_prompt" da Cena 1 deve mostrar o instante exato de tensão visual máxima do gancho (nunca alguém parado olhando pro nada).
 
 REGRAS OBRIGATÓRIAS:
 1. Retorne APENAS um JSON válido, sem nenhum texto fora do JSON.
 2. Siga fielmente o nicho, o clima e o tom do canal descritos acima.
 3. Crie EXATAMENTE 6 CENAS bem desenvolvidas (cada cena DEVE ter entre {words_per_scene_min} e {words_per_scene_max} palavras na narração, 2 a 3 frases completas — totalizando pelo menos {target_words} palavras):
-   - Cena 1: Gancho explosivo imediato (máx. 16-17 palavras, seguindo a FÓRMULA DO GANCHO) + 1 frase que prende o espectador dentro da cena.
+   - Cena 1 (GANCHO TRAVA-DEDO): Frase 1 = soco seco de 6 a 11 palavras seguindo a FÓRMULA DO GANCHO; Frases 2–3 = loop de curiosidade imediato + tensão concreta que impede o espectador de pular o vídeo.
    - Cena 2: Construção do cenário, do mistério, do conflito ou da tensão crescente.
    - Cena 3: Complicação / ponto de virada — algo inesperado muda completamente a situação.
    - Cena 4: Clímax dramático — o momento de maior impacto emocional, tensão ou revelação com riqueza sensorial.
    - Cena 5: Consequência imediata / reviravolta ou descoberta marcante.
    - Cena 6 (Desfecho, Reflexão ou Virada Final + CTA): Feche com impacto memorável coerente com o nicho e conclua naturalmente com este convite: "{cta}"
 {badge_rule}
-5. No campo "character_anchor", defina em INGLÊS a aparência visual fixa do protagonista principal coerente com a época/nicho da história (idade aproximada, rosto, cabelo, roupas exatas, cores e objeto marcante).
-6. Em cada "image_prompt", escreva em INGLÊS uma descrição visual cinematográfica (28 a 50 palavras) retratando EXATAMENTE aquela cena:
-   - Comece sempre pelo plano de câmera (ex: "Wide establishing shot of...", "Cinematic medium shot of...", "Dramatic low-angle shot of...", "Over-the-shoulder shot of...").
-   - Nas CENAS 1 a 5, reutilize de forma consistente a MESMA descrição física e vestimenta de "character_anchor" para o protagonista manter aparência idêntica!
-   - Na CENA 6, descreva uma imagem final atmosférica e marcante que combine com o clima do nicho (ex.: corredor vazio na neblina no terror, horizonte calmo na autoajuda, arquivo misterioso na mesa no mistério).
+5. No campo "character_anchor", defina em INGLÊS uma identidade visual fixa e objetiva (18 a 32 palavras) do protagonista principal coerente com a época/nicho (idade exata, gênero, tom de pele, cabelo/barba, cores e corte exatos da roupa principal e objeto marcante).
+6. Em cada cena, defina "has_protagonist": true quando o protagonista aparecer na cena, ou false quando a cena mostrar apenas outro personagem sozinho, um objeto ou uma paisagem/cenário vazio (como na Cena 6).
+7. Em cada "image_prompt", escreva em INGLÊS uma descrição visual cinematográfica concreta (25 a 45 palavras) retratando EXATAMENTE aquela cena:
+   - Sempre que "has_protagonist" for true, escreva diretamente na frase os traços físicos e as cores exatas da roupa do protagonista — NUNCA escreva as palavras literais "character_anchor" nem "from character_anchor"!
+   - Na CENA 6, descreva uma imagem final atmosférica e marcante que combine com o clima do nicho (normalmente "has_protagonist": false, ex.: corredor vazio na neblina no terror, horizonte calmo na autoajuda, arquivo misterioso na mesa no mistério).
    - NÃO coloque texto, letras ou marca d'água na imagem.
-7. No campo "stock_query", informe 2 a 3 palavras simples em INGLÊS relacionadas ao ambiente.
+8. No campo "stock_query", informe 2 a 3 palavras simples em INGLÊS relacionadas ao ambiente.
 
 FORMATO JSON EXATO:
 {{
   "title": "Título magnético do vídeo (até 60 caracteres)",
   "bible_reference": "",
-  "character_anchor": "Consistent English visual description of the protagonist (age, hair, exact clothing and colors)",
+  "character_anchor": "Weathered 38-year-old night watchman with pale tired face, short dark graying hair, stubble, wearing a dark navy wool uniform jacket with brass buttons and carrying a vintage metal flashlight",
   "description": "Descrição envolvente curta para TikTok/Shorts/Reels",
   "hashtags": {tags_json},
   "scenes": [
     {{
-      "narration": "Narração rica e bem ritmada da cena com 2 a 3 frases envolventes totalizando cerca de 30 palavras.",
-      "image_prompt": "Wide cinematic shot featuring the exact protagonist from character_anchor in the scene, matching the exact mood and setting",
+      "narration": "O elevador parou num andar que não existe na planta do prédio. Quando a porta abriu sozinha, o vigia ouviu o próprio nome sussurrado lá de dentro.",
+      "has_protagonist": true,
+      "image_prompt": "A weathered 38-year-old night watchman with short dark graying hair in a dark navy wool uniform jacket shining his vintage metal flashlight down a fog-filled stone hallway, eerie moonlight through tall windows",
       "stock_query": "dark misty street"
     }}
   ]
@@ -369,41 +680,48 @@ DIREÇÃO DE ARTE OBRIGATÓRIA:
 {style.llm_guidance}
 
 PROIBIÇÕES ABSOLUTAS (NUNCA USE):
-- NUNCA comece o vídeo com cumprimentos, apresentações de canal ("Olá, bem-vindos ao canal...") ou clichês batidos como "Você sabia que", "Na Bíblia existe", "Hoje vamos falar sobre", "Era uma vez", "Prepare-se para conhecer" ou "Essa história bíblica". O vídeo DEVE começar direto no gancho explosivo nos primeiros 2 segundos!
-- NUNCA escreva frases telegráficas, robóticas ou curtas demais — desenvolva emoção, imagens mentais e ritmo humano.
+- NUNCA comece o vídeo com cumprimentos, apresentações de canal ("Olá, bem-vindos ao canal...") nem com clichês batidos de IA como "O que você faria se...", "Tudo parecia...", "Você sabia que", "Na Bíblia existe", "Hoje vamos falar sobre", "Era uma vez", "Prepare-se para conhecer", "Faltavam poucos passos" ou "Essa história bíblica".
+- NUNCA comece a 1ª frase da Cena 1 descrevendo clima, céu, poeira, neve ou cenário lento (RUIM: "O céu estava terrivelmente azul...", "A neve caía pesada...", "A poeira da fome cobria..."). Entregue o choque, a ameaça mortal, o número ou a ação impossível JÁ NAS PRIMEIRAS 4 PALAVRAS!
+- NUNCA use linguagem abstrata ou floreada vazia na abertura (RUIM: "trancaram um destino impossível", "nas sombras da miséria", "abismo da desesperança"). Use frases diretas, visuais e impactantes, como alguém contando um acontecimento real de tirar o fôlego!
 - NUNCA use emojis, asteriscos, rubricas, títulos internos ou números de versículos entre parênteses dentro de "narration".
 - NUNCA use "digite Amém" nem mencione nome de canal ou @handle na narração — no encerramento use apenas um convite neutro (ex.: "para mais histórias como essa") conforme o convite indicado abaixo.
+
+REGRA DE OURO DOS PRIMEIROS 3 SEGUNDOS (GANCHO QUE TRAVA O DEDO):
+- A PRIMEIRA frase da Cena 1 DEVE ser seca, concreta e ter NO MÁXIMO 6 a 11 palavras (menos de 2,5 segundos falados) — um soco imediato de choque, perigo extremo ou quebra de expectativa.
+- A SEGUNDA frase da Cena 1 DEVE abrir um loop de curiosidade irresistível (fazendo quem assiste PRECISAR ficar até o final para saber o motivo ou o desfecho, sem entregar o milagre ainda).
+- O "image_prompt" da Cena 1 deve capturar o instante exato de máxima tensão visual do gancho (nunca um personagem parado olhando para o horizonte).
 
 REGRAS OBRIGATÓRIAS:
 1. Retorne APENAS um JSON válido, sem nenhum texto fora do JSON.
 2. Mantenha fidelidade histórica e bíblica às Escrituras, com tom respeitoso, emocionante, inspirador e adequado para todas as idades (sem violência gráfica ou sangue).
 3. Crie EXATAMENTE 6 CENAS bem desenvolvidas (cada cena DEVE ter entre {words_per_scene_min} e {words_per_scene_max} palavras na narração, ou seja, 2 a 3 frases ricas e completas — totalizando pelo menos {target_words} palavras no roteiro inteiro):
-   - Cena 1: Comece IMEDIATAMENTE com a frase de gancho explosivo (máx. 16-17 palavras, seguindo a FÓRMULA DO GANCHO acima) que cria curiosidade irresistível nos primeiros 3 segundos, seguida de 1 frase que puxa o espectador para dentro da cena.
+   - Cena 1 (GANCHO TRAVA-DEDO): Frase 1 = soco seco de 6 a 11 palavras seguindo a FÓRMULA DO GANCHO acima; Frases 2–3 = loop de curiosidade irresistível + tensão concreta que trava o espectador nos primeiros 3 segundos.
    - Cena 2: Aprofundamento da tensão, do contexto ou do conflito que tornava a situação humanamente impossível.
    - Cena 3: Ponto de virada interior — fé, obediência, coragem ou estratégia inesperada diante do medo.
    - Cena 4: Clímax dramático — o instante exato da intervenção ou do livramento de Deus com riqueza sensorial.
    - Cena 5: Impacto imediato, consequência e transformação sobre o personagem e quem testemunhou.
    - Cena 6 (Reflexão e Mensagem Final): Traga uma aplicação profunda e atual para a vida de quem está assistindo hoje, feche com uma frase memorável e conclua naturalmente (SEM falar nome de canal) com este convite neutro: "{cta}"
 4. No campo "bible_reference", informe a passagem bíblica exata (ex: "2 Samuel 23:20").
-5. No campo "character_anchor", defina em INGLÊS a aparência visual fixa do protagonista principal (idade aproximada, rosto, cabelo/barba, cores e tecidos exatos da túnica/manto antigo e item marcante, ex.: "rugged Hebrew warrior in his 30s with dark beard, weathered olive wool cloak over cream linen tunic, leather belt, holding a wooden staff").
-6. Em cada "image_prompt", escreva em INGLÊS uma descrição visual cinematográfica (28 a 50 palavras) retratando EXATAMENTE aquela cena:
-   - Comece sempre pelo plano de câmera (ex: "Wide establishing shot of...", "Cinematic medium shot of...", "Dramatic low-angle shot of...", "Over-the-shoulder shot of...")
-   - Nas CENAS 1 a 5, reutilize de forma consistente a MESMA descrição física e vestimenta definida em "character_anchor" para o protagonista manter aparência idêntica em todo o vídeo!
-   - Na CENA 6 (Mensagem Final), descreva uma paisagem serena e majestosa ao amanhecer ou pôr do sol com raios dourados celestiais rompendo as nuvens sobre o cenário antigo.
+5. No campo "character_anchor", defina em INGLÊS uma identidade visual fixa e objetiva (18 a 32 palavras) do protagonista principal (idade exata, gênero, tom de pele, cabelo/barba, cores e tecidos exatos da túnica/manto antigo e item marcante, ex.: "35-year-old Hebrew warrior with olive skin, dark trimmed beard, weathered olive-brown wool cloak over cream linen tunic, leather belt, holding a carved wooden staff").
+6. Em cada cena, defina "has_protagonist": true quando o protagonista estiver visível na cena, ou false quando a cena focar apenas outro personagem sozinho, um cenário ou a paisagem final da Cena 6.
+7. Em cada "image_prompt", escreva em INGLÊS uma descrição visual cinematográfica concreta (25 a 45 palavras) retratando EXATAMENTE aquela cena:
+   - Sempre que "has_protagonist" for true, escreva diretamente na frase os traços físicos e as cores exatas da vestimenta do protagonista — NUNCA escreva as palavras literais "character_anchor" nem "from character_anchor"!
+   - Na CENA 6 (Mensagem Final), descreva uma paisagem serena e majestosa ao amanhecer ou pôr do sol com raios dourados celestiais rompendo as nuvens sobre o cenário antigo ("has_protagonist": false).
    - NÃO coloque texto, letras ou objetos modernos na imagem.
-7. No campo "stock_query", informe 2 a 3 palavras simples em INGLÊS relacionadas ao ambiente.
+8. No campo "stock_query", informe 2 a 3 palavras simples em INGLÊS relacionadas ao ambiente.
 
 FORMATO JSON EXATO:
 {{
   "title": "Título magnético da história bíblica (até 60 caracteres)",
   "bible_reference": "Livro Capítulo:Versículos",
-  "character_anchor": "Consistent English visual description of the protagonist (age, hair/beard, exact ancient clothing and colors)",
+  "character_anchor": "35-year-old Middle Eastern Hebrew shepherd with warm olive skin, wavy dark brown hair, short trimmed beard, wearing a cream linen tunic under a weathered olive-brown wool cloak with leather belt",
   "description": "Descrição inspiradora curta para TikTok/Shorts/Reels",
   "hashtags": ["#historiasbiblicas", "#biblia", "#fe", "#deus", "#shorts"],
   "scenes": [
     {{
-      "narration": "Narração bíblica rica e bem ritmada da cena com 2 a 3 frases envolventes totalizando cerca de 30 palavras.",
-      "image_prompt": "Wide cinematic shot featuring the exact protagonist from character_anchor in the biblical scene, authentic ancient setting, dramatic golden lighting",
+      "narration": "Ele pulou sozinho numa cova congelada para encarar um leão faminto. Todos os outros soldados recuaram na neve — mas o que aconteceu nos segundos seguintes entrou para a Bíblia.",
+      "has_protagonist": true,
+      "image_prompt": "A 35-year-old Hebrew shepherd with short trimmed beard wearing a cream linen tunic and olive-brown wool cloak standing on a rocky desert ridge at sunset, warm golden light rays breaking through storm clouds",
       "stock_query": "ancient desert light"
     }}
   ]
@@ -599,6 +917,75 @@ def _apply_style_to_prompt(raw_prompt: str, style: VisualStylePreset) -> str:
     return f"{cleaned}, {style.prompt_suffix}"
 
 
+_ANCHOR_PLACEHOLDER_RE = re.compile(
+    r"\b(?:as\s+described\s+in|from\s+the|from|in\s+the|in|per)\s+character_anchor\b|\bcharacter_anchor\b",
+    re.IGNORECASE,
+)
+_STOPWORDS_EN = {
+    "with", "wearing", "from", "that", "this", "into", "over", "under", "around", "about",
+    "young", "older", "elderly", "years", "holding", "carrying", "looking", "very", "dark",
+    "light", "long", "short", "warm", "deep", "ancient", "hebrew", "biblical", "modern",
+}
+
+
+def sanitize_anchor_placeholder(raw_prompt: str, character_anchor: str) -> str:
+    """Remove ou substitui menções literais a 'character_anchor' vazadas pelo LLM no image_prompt."""
+    cleaned = re.sub(r"\s+", " ", (raw_prompt or "")).strip()
+    if not cleaned:
+        return cleaned
+    if not _ANCHOR_PLACEHOLDER_RE.search(cleaned):
+        return cleaned
+    anchor = re.sub(r"\s+", " ", (character_anchor or "")).strip().rstrip(".")
+    # Se a âncora já está substancialmente presente, remove só o placeholder; caso contrário, substitui pela âncora.
+    anchor_words = [
+        w for w in re.findall(r"[a-zA-Z]{4,}", anchor.lower())
+        if w not in _STOPWORDS_EN
+    ]
+    cleaned_wo_placeholder = _ANCHOR_PLACEHOLDER_RE.sub("", cleaned)
+    overlap = sum(1 for w in set(anchor_words) if w in cleaned_wo_placeholder.lower())
+    replacement = "" if (not anchor or overlap >= min(4, max(2, len(set(anchor_words)) // 2))) else f"({anchor})"
+    replaced = _ANCHOR_PLACEHOLDER_RE.sub(replacement, cleaned)
+    replaced = re.sub(r"\s+,", ",", replaced)
+    replaced = re.sub(r",\s*,+", ",", replaced)
+    return re.sub(r"\s+", " ", replaced).strip()
+
+
+def _anchor_is_covered(prompt: str, character_anchor: str) -> bool:
+    anchor = (character_anchor or "").strip().lower()
+    if not anchor:
+        return True
+    p_low = (prompt or "").lower()
+    if anchor in p_low:
+        return True
+    tokens = list(dict.fromkeys(
+        w for w in re.findall(r"[a-zA-Z]{4,}", anchor)
+        if w not in _STOPWORDS_EN
+    ))
+    if not tokens:
+        return True
+    matched = sum(1 for tok in tokens if tok in p_low)
+    needed = min(4, max(2, (len(tokens) + 1) // 2))
+    return matched >= needed
+
+
+def _infer_has_protagonist(
+    item: dict[str, Any],
+    idx: int,
+    total_scenes: int,
+    raw_prompt: str,
+    character_anchor: str,
+) -> bool:
+    explicit = item.get("has_protagonist")
+    if isinstance(explicit, bool):
+        return explicit
+    if isinstance(explicit, str) and explicit.strip().lower() in ("true", "false"):
+        return explicit.strip().lower() == "true"
+    # Cena 6 (encerramento) costuma ser paisagem atmosférica; só marca protagonista se ele aparecer no prompt.
+    if total_scenes >= 6 and idx == total_scenes:
+        return _anchor_is_covered(raw_prompt, character_anchor) if character_anchor else False
+    return True
+
+
 def _parse_script(
     topic: str,
     data: dict[str, Any],
@@ -606,24 +993,26 @@ def _parse_script(
     narrative_angle_name: str = "",
     config: AppConfig | None = None,
 ) -> VideoScript:
-    raw_scenes = data.get("scenes") or []
+    raw_scenes = [item for item in (data.get("scenes") or []) if isinstance(item, dict)]
     if not raw_scenes:
         raise ValueError("A IA retornou um roteiro sem cenas.")
 
     character_anchor = re.sub(r"\s+", " ", str(data.get("character_anchor") or "").strip())
+    total_scenes = len(raw_scenes)
 
     scenes: list[Scene] = []
     for idx, item in enumerate(raw_scenes, start=1):
         narration = re.sub(r"\s+", " ", str(item.get("narration", "")).strip())
         if not narration:
             continue
-        raw_prompt = str(item.get("image_prompt", topic)).strip()
-        # Reforça consistência visual nas cenas 1 a 5 caso o modelo omita o character_anchor
-        if character_anchor and idx <= 5:
-            anchor_tokens = [w for w in re.findall(r"[a-zA-Z]{4,}", character_anchor.lower())][:4]
-            prompt_lower = raw_prompt.lower()
-            if anchor_tokens and not any(tok in prompt_lower for tok in anchor_tokens):
-                raw_prompt = f"{raw_prompt}, protagonist appearance: {character_anchor}"
+        raw_prompt = sanitize_anchor_placeholder(
+            str(item.get("image_prompt", topic)).strip(),
+            character_anchor,
+        )
+        has_protagonist = _infer_has_protagonist(item, idx, total_scenes, raw_prompt, character_anchor)
+        # Reforça consistência visual somente quando o protagonista realmente aparece na cena
+        if has_protagonist and character_anchor and not _anchor_is_covered(raw_prompt, character_anchor):
+            raw_prompt = f"{character_anchor}, {raw_prompt}"
         styled_prompt = _apply_style_to_prompt(raw_prompt, style)
         stock_query = str(item.get("stock_query", "cinematic atmospheric scene")).strip()
         scenes.append(
@@ -632,22 +1021,24 @@ def _parse_script(
                 narration=narration,
                 image_prompt=styled_prompt,
                 stock_query=stock_query,
+                has_protagonist=has_protagonist,
             )
         )
 
     if not scenes:
         raise ValueError("Nenhuma cena válida com narração foi encontrada no JSON.")
 
+    lang = normalize_language(getattr(config, "language", "pt-BR") if config else "pt-BR")
+    niche_key = (getattr(config, "niche_key", "biblico") if config else "biblico").strip().lower()
     fallback_tags = (
-        list(getattr(config, "default_hashtags", []) or [])
-        if config
-        else []
-    ) or ["#historiasbiblicas", "#biblia", "#fe", "#deus", "#shorts"]
+        (list(getattr(config, "default_hashtags", []) or []) if config else [])
+        or NICHE_HASHTAGS_BY_LANG.get(lang, {}).get(niche_key)
+        or ["#historiasbiblicas", "#biblia", "#fe", "#deus", "#shorts"]
+    )
     hashtags = [
         h if str(h).startswith("#") else f"#{h}"
         for h in (data.get("hashtags") or fallback_tags)
     ]
-    niche_key = (getattr(config, "niche_key", "biblico") if config else "biblico").strip().lower()
     show_badge = bool(getattr(config, "show_top_badge", True)) if config else True
     raw_ref = str(data.get("bible_reference") or "").strip()
     if not raw_ref and niche_key == "biblico":
@@ -676,13 +1067,41 @@ def _build_user_prompt(
 ) -> str:
     target_words = max(165, int(config.target_duration_seconds * 2.35))
     niche_key = (getattr(config, "niche_key", "biblico") or "biblico").strip().lower()
+    lang = normalize_language(getattr(config, "language", "pt-BR"))
+    lang_name = get_language_meta(lang)["llm_name"]
     clean_source = (source_text or "").strip()
+
+    if lang != "pt-BR":
+        if clean_source:
+            clipped = clean_source[:12000]
+            return (
+                f"Suggested title/topic: {topic}\n"
+                f"Target output language: {lang_name} (write title, bible_reference, description, hashtags, and all scene narrations 100% in {lang_name}; keep character_anchor, image_prompt, and stock_query in English)\n"
+                f"Opening hook formula (0-2.5s): {hook_formula['name']} — Scene 1 Sentence 1 MUST be ONLY 6 to 11 words of pure shock/tension (zero weather/scenery setup, never 'What would you do if' or 'Everything seemed'), followed immediately by an irresistible curiosity loop!\n"
+                f"Narrative angle: {narrative_angle['name']}\n"
+                f"Target duration: {config.target_duration_seconds} seconds (write at least {target_words} words in total "
+                "across 6 well-developed scenes with consistent character_anchor across scenes 1 to 5).\n\n"
+                "SOURCE STORY / TEXT TO SUMMARIZE AND ADAPT INTO VIDEO:\n"
+                f"{clipped}\n\n"
+                "Return ONLY the valid JSON."
+            )
+        label = "Selected Bible story" if niche_key == "biblico" else f"Selected topic ({niche_key})"
+        return (
+            f"{label}: {topic}\n"
+            f"Target output language: {lang_name} (IMPORTANT: even if the topic above is in Portuguese, adapt and write title, bible_reference, description, hashtags, and all scene narrations 100% in {lang_name}; keep character_anchor, image_prompt, and stock_query in English).\n"
+            f"Opening hook formula (0-2.5s): {hook_formula['name']} — Scene 1 Sentence 1 MUST be ONLY 6 to 11 words of pure shock/tension (zero weather/scenery setup, never 'What would you do if' or 'Everything seemed'), followed immediately by an irresistible curiosity loop!\n"
+            f"Mandatory narrative angle: {narrative_angle['name']}\n"
+            f"Target duration: {config.target_duration_seconds} seconds (write at least {target_words} words in total, "
+            "divided into 6 well-developed scenes of 2 to 3 sentences each, with consistent character_anchor across scenes 1 to 5 "
+            "and a memorable payoff in Scene 6).\n"
+            "Return ONLY the valid JSON."
+        )
 
     if clean_source:
         clipped = clean_source[:12000]
         return (
             f"Título/tema sugerido: {topic}\n"
-            f"Fórmula de gancho inicial (0-3s): {hook_formula['name']}\n"
+            f"Fórmula de gancho inicial (0-2.5s): {hook_formula['name']} — a 1ª frase da Cena 1 DEVE ter entre 6 e 11 palavras de puro impacto/choque (ZERO descrição de clima/cenário, NUNCA 'O que você faria se' ou 'Tudo parecia'), seguida de um loop de curiosidade irresistível!\n"
             f"Ângulo narrativo: {narrative_angle['name']}\n"
             f"Duração alvo: {config.target_duration_seconds} segundos (escreva pelo menos {target_words} palavras no total "
             "divididas em 6 cenas bem desenvolvidas com character_anchor consistente nas cenas 1 a 5).\n\n"
@@ -694,7 +1113,7 @@ def _build_user_prompt(
     label = "História bíblica escolhida" if niche_key == "biblico" else f"Tema escolhido ({niche_key})"
     return (
         f"{label}: {topic}\n"
-        f"Fórmula de gancho inicial (0-3s): {hook_formula['name']}\n"
+        f"Fórmula de gancho inicial (0-2.5s): {hook_formula['name']} — a 1ª frase da Cena 1 DEVE ter entre 6 e 11 palavras de puro impacto/choque (ZERO descrição de clima/cenário, NUNCA 'O que você faria se' ou 'Tudo parecia'), seguida de um loop de curiosidade irresistível!\n"
         f"Ângulo narrativo obrigatório: {narrative_angle['name']}\n"
         f"Duração alvo: {config.target_duration_seconds} segundos (escreva pelo menos {target_words} palavras no total, "
         "divididas em 6 cenas bem desenvolvidas de 2 a 3 frases cada, com character_anchor consistente nas cenas 1 a 5 "
@@ -955,9 +1374,9 @@ def generate_demo_script(
     )
     raw_scenes = [
         (
-            "A neve caía pesada sobre as montanhas de Judá quando um rugido ecoou do fundo de uma cisterna de pedra. "
-            "Enquanto outros guerreiros recuavam diante do frio cortante e do perigo mortal, um único homem decidiu descer.",
-            f"Wide establishing shot of snow falling heavily over ancient Judean rocky hills, {anchor} standing at the dark stone edge of a deep pit with mist rising below",
+            "Ele pulou sozinho numa cova congelada para encarar um leão faminto. "
+            "Enquanto soldados experientes recuavam apavorados na neve, o que Benaia fez naqueles segundos entrou para a Bíblia para sempre.",
+            f"Dramatic high-tension shot of {anchor} leaping down into a dark snow-rimmed stone pit as glowing lion eyes emerge from the mist below",
             "snowy ancient mountains",
         ),
         (
@@ -1007,6 +1426,7 @@ def generate_demo_script(
                 narration=narration,
                 image_prompt=_apply_style_to_prompt(prompt, style),
                 stock_query=stock_q,
+                has_protagonist=(idx <= 5),
             )
             for idx, (narration, prompt, stock_q) in enumerate(raw_scenes, start=1)
         ],
@@ -1029,8 +1449,7 @@ def generate_script(
 
     hook_formula = random.choice(HOOK_FORMULAS)
     narrative_angle = random.choice(NARRATIVE_ANGLES)
-    custom_ctas = list(getattr(config, "cta_examples", []) or [])
-    cta_variation = random.choice(custom_ctas) if custom_ctas else random.choice(CTA_VARIATIONS)
+    cta_variation = _pick_cta_for_config(config)
 
     provider = config.resolve_llm_provider()
     attempts: list[str] = [provider]

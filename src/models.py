@@ -11,6 +11,7 @@ class Scene:
     narration: str
     image_prompt: str
     stock_query: str
+    has_protagonist: bool = True
 
 
 @dataclass
@@ -54,6 +55,7 @@ class VisualShot:
     image_prompt: str
     stock_query: str = ""
     narration: str = ""
+    has_protagonist: bool = True
 
     @property
     def filename(self) -> str:

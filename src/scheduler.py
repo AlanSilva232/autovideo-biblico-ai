@@ -387,11 +387,16 @@ def _resolve_voice_for_item(
     item: dict[str, Any],
     cfg_pilot: dict[str, Any],
     default_voice: str,
+    language: str = "pt-BR",
 ) -> str:
     """
-    Para vídeos gerados pelo piloto automático (`source == "autopilot"`), alterna a voz entre
-    `pt-BR-AntonioNeural` e `pt-BR-FranciscaNeural` caso o usuário não tenha travado uma única voz.
+    Para vídeos gerados pelo piloto automático (`source == "autopilot"`), alterna entre as vozes
+    nativas do idioma do canal (ex.: Antonio/Francisca em PT-BR, Christopher/Ava em EN-US)
+    caso o usuário não tenha travado uma única voz.
     """
+    from src.profiles import get_rotation_voices
+
+    rotation_voices = get_rotation_voices(language) or AUTOPILOT_VOICES
     configured_voice = str(cfg_pilot.get("voice") or "").strip()
     voice_locked = bool(cfg_pilot.get("voice_locked", False))
 
@@ -403,22 +408,27 @@ def _resolve_voice_for_item(
     # Se o usuário travou explicitamente uma voz (ou configurou uma voz customizada específica), respeita
     if voice_locked and configured_voice and configured_voice.lower() != "auto":
         return configured_voice
-    if configured_voice and configured_voice.lower() != "auto" and configured_voice != "pt-BR-AntonioNeural":
+    if (
+        configured_voice
+        and configured_voice.lower() != "auto"
+        and configured_voice != default_voice
+        and configured_voice != "pt-BR-AntonioNeural"
+    ):
         return configured_voice
 
-    # Alterna automaticamente entre Antonio e Francisca combinando dia + posição do horário agendado
+    # Alterna automaticamente entre as vozes do idioma combinando dia + posição do horário agendado
     try:
         sched_dt = _parse_local_dt(str(item.get("scheduled_at") or ""))
         hhmm = sched_dt.strftime("%H:%M")
         daily_times = list(cfg_pilot.get("daily_times") or [])
         if hhmm in daily_times:
             slot_idx = daily_times.index(hhmm)
-            parity = (sched_dt.toordinal() + slot_idx) % len(AUTOPILOT_VOICES)
-            return AUTOPILOT_VOICES[parity]
-        return AUTOPILOT_VOICES[(sched_dt.toordinal() + sched_dt.hour) % len(AUTOPILOT_VOICES)]
+            parity = (sched_dt.toordinal() + slot_idx) % len(rotation_voices)
+            return rotation_voices[parity]
+        return rotation_voices[(sched_dt.toordinal() + sched_dt.hour) % len(rotation_voices)]
     except Exception:
         autopilot_count = sum(1 for it in list_agenda() if it.get("source") == "autopilot")
-        return AUTOPILOT_VOICES[autopilot_count % len(AUTOPILOT_VOICES)]
+        return rotation_voices[autopilot_count % len(rotation_voices)]
 
 
 def _ensure_video_for_item(
@@ -439,7 +449,7 @@ def _ensure_video_for_item(
     app_cfg.output_dir = out_dir
     app_cfg.music_dir = ROOT_DIR / "assets" / "music"
     app_cfg.visual_style = cfg_pilot.get("style") or app_cfg.visual_style
-    app_cfg.tts_voice = _resolve_voice_for_item(item, cfg_pilot, app_cfg.tts_voice)
+    app_cfg.tts_voice = _resolve_voice_for_item(item, cfg_pilot, app_cfg.tts_voice, language=prof.language)
     app_cfg.target_duration_seconds = int(cfg_pilot.get("duration") or app_cfg.target_duration_seconds)
     app_cfg.music_enabled = bool(cfg_pilot.get("music", True))
 
@@ -560,6 +570,9 @@ def publish_schedule_item(
                         on_progress(94, f"[Agenda] {msg}")
                     elif on_log:
                         on_log(f"[Agenda] {msg}")
+                    from src.profiles import get_language_meta
+
+                    yt_lang = get_language_meta(prof.language)["youtube_lang"]
                     res = upload_to_youtube(
                         video_path=video_path,
                         title=title,
@@ -567,6 +580,7 @@ def publish_schedule_item(
                         hashtags=hashtags,
                         publish_at_utc=publish_at_utc,
                         credentials_dir=cred_dir,
+                        default_language=yt_lang,
                     )
                     results["youtube"] = res
                 elif plat == "tiktok":

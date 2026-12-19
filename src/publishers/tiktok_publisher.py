@@ -214,6 +214,80 @@ def disconnect_tiktok(credentials_dir: Path | None = None) -> None:
             p.unlink()
 
 
+def verify_tiktok_connection(credentials_dir: Path | None = None) -> dict[str, Any]:
+    """Testa de verdade na API oficial do TikTok (/v2/user/info/) se a conta está logada e o token válido."""
+    env = _get_tiktok_env()
+    has_keys = bool(env["client_key"] and env["client_secret"])
+    token_data = _load_token_data(credentials_dir)
+    if not token_data or not token_data.get("access_token"):
+        return {
+            "ok": False,
+            "connected": False,
+            "has_keys": has_keys,
+            "display_name": "",
+            "publish_mode": env["publish_mode"],
+            "error": "Não conectado (nenhum token salvo para este perfil).",
+        }
+
+    try:
+        access_token = _get_valid_access_token(credentials_dir)
+        resp = requests.get(
+            TIKTOK_USER_INFO_URL,
+            headers={"Authorization": f"Bearer {access_token}"},
+            params={"fields": "open_id,display_name"},
+            timeout=20,
+        )
+        if resp.status_code >= 400:
+            return {
+                "ok": False,
+                "connected": False,
+                "has_keys": has_keys,
+                "display_name": str(token_data.get("display_name") or ""),
+                "publish_mode": env["publish_mode"],
+                "error": f"Token rejeitado pelo TikTok (HTTP {resp.status_code}). Faça login novamente.",
+            }
+        payload = resp.json()
+        err = payload.get("error") or {}
+        if err.get("code") and err.get("code") != "ok":
+            return {
+                "ok": False,
+                "connected": False,
+                "has_keys": has_keys,
+                "display_name": str(token_data.get("display_name") or ""),
+                "publish_mode": env["publish_mode"],
+                "error": f"TikTok API erro ({err.get('code')}): {err.get('message') or 'Faça login novamente.'}",
+            }
+
+        user = ((payload.get("data") or {}).get("user")) or {}
+        display_name = str(user.get("display_name") or token_data.get("display_name") or "Conta TikTok")
+        open_id = str(user.get("open_id") or "")
+
+        latest_data = _load_token_data(credentials_dir) or token_data
+        latest_data["display_name"] = display_name
+        if open_id:
+            latest_data["open_id"] = open_id
+        _save_token_data(latest_data, credentials_dir=credentials_dir)
+
+        return {
+            "ok": True,
+            "connected": True,
+            "has_keys": has_keys,
+            "display_name": display_name,
+            "open_id": open_id,
+            "publish_mode": env["publish_mode"],
+            "message": f"Login confirmado na API do TikTok: {display_name} (modo: {env['publish_mode']})",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "connected": False,
+            "has_keys": has_keys,
+            "display_name": str(token_data.get("display_name") or ""),
+            "publish_mode": env["publish_mode"],
+            "error": f"Sessão do TikTok inválida ou expirada: {exc}",
+        }
+
+
 def upload_to_tiktok(
     video_path: Path,
     caption: str,

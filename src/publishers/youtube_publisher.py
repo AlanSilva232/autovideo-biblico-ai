@@ -124,6 +124,77 @@ def disconnect_youtube(credentials_dir: Path | None = None) -> None:
             p.unlink()
 
 
+def verify_youtube_connection(credentials_dir: Path | None = None) -> dict[str, Any]:
+    """Testa de verdade na YouTube Data API v3 se o token OAuth está válido e qual canal está logado."""
+    _cdir, secret_path, token_path, meta_file = _resolve_yt_paths(credentials_dir)
+    if not token_path.exists():
+        return {
+            "ok": False,
+            "connected": False,
+            "has_client_secret": secret_path.exists(),
+            "channel_title": "",
+            "error": "Não conectado (nenhum token salvo para este perfil).",
+        }
+
+    try:
+        creds = _load_credentials(credentials_dir)
+        if not creds or not creds.valid:
+            return {
+                "ok": False,
+                "connected": False,
+                "has_client_secret": secret_path.exists(),
+                "channel_title": "",
+                "error": "Token inválido ou expirado. Clique em Conectar para logar novamente.",
+            }
+
+        from googleapiclient.discovery import build
+
+        youtube = build("youtube", "v3", credentials=creds)
+        res = youtube.channels().list(part="snippet", mine=True).execute()
+        items = res.get("items") or []
+        if not items:
+            return {
+                "ok": False,
+                "connected": False,
+                "has_client_secret": secret_path.exists(),
+                "channel_title": "",
+                "error": "Token Google válido, mas nenhum canal do YouTube encontrado nessa conta.",
+            }
+
+        snippet = items[0].get("snippet") or {}
+        channel_title = str(snippet.get("title") or "Canal YouTube conectado")
+        custom_url = str(snippet.get("customUrl") or "")
+        channel_id = str(items[0].get("id") or "")
+        meta_file.write_text(
+            json.dumps(
+                {"title": channel_title, "custom_url": custom_url, "channel_id": channel_id},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        return {
+            "ok": True,
+            "connected": True,
+            "has_client_secret": secret_path.exists(),
+            "channel_title": channel_title,
+            "custom_url": custom_url,
+            "channel_id": channel_id,
+            "message": f"Login confirmado na API do YouTube: {channel_title}" + (f" ({custom_url})" if custom_url else ""),
+        }
+    except Exception as exc:
+        err_str = str(exc)
+        if "invalid_grant" in err_str.lower():
+            err_str = "Sessão do YouTube expirada ou revogada (invalid_grant). Clique em Conectar para logar novamente."
+        return {
+            "ok": False,
+            "connected": False,
+            "has_client_secret": secret_path.exists(),
+            "channel_title": "",
+            "error": err_str,
+        }
+
+
 def upload_to_youtube(
     video_path: Path,
     title: str,
@@ -133,6 +204,7 @@ def upload_to_youtube(
     privacy_status: str = "public",
     category_id: str = "22",
     credentials_dir: Path | None = None,
+    default_language: str = "pt-BR",
 ) -> dict[str, Any]:
     """
     Faz upload oficial via YouTube Data API v3.
@@ -151,7 +223,9 @@ def upload_to_youtube(
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
 
-    clean_title = (title or "História Bíblica").strip()
+    yt_lang = (default_language or "pt-BR").strip() or "pt-BR"
+    fallback_title = "Story" if yt_lang.lower().startswith("en") else ("Historia" if yt_lang.lower().startswith("es") else "História")
+    clean_title = (title or fallback_title).strip()
     if "#shorts" not in clean_title.lower() and len(clean_title) <= 91:
         clean_title = f"{clean_title} #Shorts"
     clean_title = clean_title[:100]
@@ -160,7 +234,7 @@ def upload_to_youtube(
     if "shorts" not in [t.lower() for t in tags_list]:
         tags_list.append("Shorts")
 
-    hash_line = " ".join(h if h.startswith("#") else f"#{h}" for h in (hashtags or ["#Shorts", "#HistoriasBiblicas"]))
+    hash_line = " ".join(h if h.startswith("#") else f"#{h}" for h in (hashtags or ["#Shorts"]))
     full_desc = f"{(description or clean_title).strip()}\n\n{hash_line}".strip()
 
     status_body: dict[str, Any] = {
@@ -186,8 +260,8 @@ def upload_to_youtube(
             "description": full_desc[:5000],
             "tags": tags_list[:20],
             "categoryId": category_id,
-            "defaultLanguage": "pt-BR",
-            "defaultAudioLanguage": "pt-BR",
+            "defaultLanguage": yt_lang,
+            "defaultAudioLanguage": yt_lang,
         },
         "status": status_body,
     }

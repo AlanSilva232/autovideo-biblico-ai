@@ -99,6 +99,7 @@ def script_to_dict(script: VideoScript, style_key: str = "") -> dict[str, Any]:
                 "narration": s.narration,
                 "image_prompt": s.image_prompt,
                 "stock_query": s.stock_query,
+                "has_protagonist": bool(s.has_protagonist),
             }
             for s in script.scenes
         ],
@@ -111,15 +112,21 @@ def load_script_json(path: Path) -> VideoScript | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        raw_scenes = [item for item in (data.get("scenes") or []) if isinstance(item, dict)]
+        total_raw = len(raw_scenes)
         scenes = [
             Scene(
                 index=int(item.get("index") or pos),
                 narration=str(item.get("narration") or ""),
                 image_prompt=str(item.get("image_prompt") or ""),
                 stock_query=str(item.get("stock_query") or ""),
+                has_protagonist=(
+                    bool(item["has_protagonist"])
+                    if "has_protagonist" in item and item["has_protagonist"] is not None
+                    else (pos < total_raw if total_raw >= 6 else True)
+                ),
             )
-            for pos, item in enumerate(data.get("scenes") or [], start=1)
-            if isinstance(item, dict)
+            for pos, item in enumerate(raw_scenes, start=1)
         ]
         if not scenes:
             return None
